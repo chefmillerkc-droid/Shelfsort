@@ -1,0 +1,160 @@
+/* Play Books dark player (9513_audio_player.png). Scoped .ss-player. */
+.ss-player {
+  --ss-bg: #0e0f12;
+  --ss-text: #f2f3f5;
+  --ss-grey: #9aa0a6;
+  --ss-accent: #a8c7fa;
+  --ss-surface: #1f2126;
+  position: relative;
+  min-height: 100dvh;
+  background: var(--ss-bg);
+  color: var(--ss-text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 20px calc(20px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.ss-player *, .ss-player *::before, .ss-player *::after { box-sizing: border-box; }
+.ss-player-loading { color: var(--ss-grey); margin-top: 40vh; }
+
+.ss-player-top {
+  width: 100%; max-width: 560px;
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 6px 0 18px;
+}
+.ss-player-top-right { display: flex; gap: 4px; }
+.ss-icon-btn {
+  position: relative;
+  background: none; border: 0; color: var(--ss-text);
+  width: 44px; height: 44px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.ss-icon-btn:active { background: rgba(255,255,255,.08); }
+.ss-icon-btn.ss-active { color: var(--ss-accent); }
+
+.ss-cover-wrap {
+  position: relative;
+  width: min(92vw, 520px);
+  aspect-ratio: 1 / 1;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--ss-surface);
+  flex: none;
+}
+.ss-cover { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ss-cover-fallback {
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(150deg, #2b3245, #14171d);
+  font-size: 120px; font-weight: 600; color: var(--ss-accent);
+}
+.ss-cover-progress {
+  position: absolute; left: 14px; right: 14px; bottom: 10px; height: 3px;
+  border-radius: 2px; background: rgba(255,255,255,.28); overflow: hidden;
+}
+.ss-cover-progress > div { height: 100%; background: #fff; border-radius: 2px; }
+
+.ss-complete { color: var(--ss-grey); font-size: 15px; margin: 18px 0 0; text-align: center; }
+
+.ss-meta { margin-top: auto; padding-top: 28px; text-align: center; max-width: 560px; }
+.ss-chapter-label { font-size: 22px; font-weight: 500; margin: 0 0 8px; overflow-wrap: anywhere; }
+.ss-title-author { font-size: 19px; margin: 0; overflow-wrap: anywhere; }
+.ss-readalong { color: var(--ss-grey); font-size: 14px; margin: 8px 0 0; }
+
+.ss-error {
+  margin-top: 16px; max-width: 520px; width: 100%;
+  background: #3a2326; color: #f2b8b5; border-radius: 10px;
+  padding: 12px 14px; display: flex; gap: 12px; align-items: center; font-size: 14px;
+}
+.ss-error button {
+  margin-left: auto; flex: none; background: none; border: 1px solid #f2b8b5;
+  color: #f2b8b5; border-radius: 999px; padding: 6px 14px; cursor: pointer;
+}
+.ss-notice { color: var(--ss-grey); font-size: 14px; margin: 14px 0 0; text-align: center; }
+
+.ss-scrubber {
+  width: 100%; max-width: 560px;
+  display: flex; align-items: center; gap: 12px; margin-top: 26px;
+}
+.ss-time { color: var(--ss-text); font-size: 15px; font-variant-numeric: tabular-nums; min-width: 52px; }
+.ss-time:last-child { text-align: right; }
+.ss-scrubber input[type="range"] {
+  flex: 1; appearance: none; -webkit-appearance: none;
+  height: 3px; border-radius: 2px; background: #3c4048; outline: none; cursor: pointer;
+}
+.ss-scrubber input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--ss-accent); border: 0;
+}
+.ss-scrubber input[type="range"]::-moz-range-thumb {
+  width: 18px; height: 18px; border-radius: 50%; background: var(--ss-accent); border: 0;
+}
+
+.ss-controls {
+  width: 100%; max-width: 560px;
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 18px; padding: 0 6px;
+}
+.ss-play-btn {
+  width: 76px; height: 76px; border-radius: 50%; border: 0; flex: none;
+  background: var(--ss-accent); color: #10233f; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  -webkit-tap-highlight-color: transparent;
+}
+.ss-play-btn:active { filter: brightness(1.08); }
+.ss-skip span {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 600; padding-top: 4px; pointer-events: none;
+}
+.ss-sleep-z {
+  position: absolute; font-size: 11px; font-weight: 700; pointer-events: none;
+}
+.ss-sleep-count {
+  position: absolute; right: -2px; top: 2px; font-size: 11px; font-weight: 600;
+  color: var(--ss-accent); pointer-events: none;
+}
+.ss-speed-btn {
+  background: none; border: 0; color: var(--ss-text); cursor: pointer;
+  width: 44px; height: 44px; font-size: 17px; font-weight: 500;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+
+.ss-menu {
+  position: absolute; z-index: 20; min-width: 210px;
+  background: var(--ss-surface); border: 1px solid rgba(255,255,255,.08);
+  border-radius: 12px; padding: 6px; box-shadow: 0 10px 32px rgba(0,0,0,.55);
+  display: flex; flex-direction: column;
+}
+.ss-menu-top { top: 64px; right: 16px; }
+.ss-menu-bottom { bottom: 118px; right: 16px; }
+.ss-menu button {
+  background: none; border: 0; color: var(--ss-text); text-align: left;
+  padding: 12px 14px; font-size: 16px; border-radius: 8px; cursor: pointer;
+}
+.ss-menu button:active { background: rgba(255,255,255,.08); }
+.ss-menu button:disabled { color: var(--ss-grey); opacity: .55; }
+.ss-menu button.ss-selected { color: var(--ss-accent); }
+.ss-menu-note { color: var(--ss-grey); font-size: 13px; margin: 6px 14px 8px; }
+
+.ss-drawer {
+  position: absolute; inset: 0; z-index: 30;
+  background: var(--ss-bg); display: flex; flex-direction: column;
+  padding: 12px 8px calc(12px + env(safe-area-inset-bottom));
+}
+.ss-drawer-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 19px; font-weight: 500; padding: 6px 12px 14px;
+}
+.ss-drawer-empty { color: var(--ss-grey); padding: 0 12px; }
+.ss-chapter-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+.ss-chapter-list button {
+  width: 100%; background: none; border: 0; color: var(--ss-text); cursor: pointer;
+  display: flex; justify-content: space-between; gap: 16px; align-items: baseline;
+  padding: 15px 12px; font-size: 16px; text-align: left;
+  border-bottom: 1px solid rgba(255,255,255,.07);
+}
+.ss-chapter-list button.ss-selected { color: var(--ss-accent); }
+.ss-chapter-name { overflow-wrap: anywhere; }
+.ss-chapter-time { color: var(--ss-grey); font-variant-numeric: tabular-nums; flex: none; }

@@ -1,5 +1,28 @@
 # ShelfSort
 
+## v0.8.0 — Drive-native rework (2026-12-13)
+
+Simple + functional, Play Books dark aesthetic. Shelves mirror Casey's
+Google Drive series folders (Books/Comics/Audiobooks/TTRPG) — no phone
+scanning, no metadata guessing/sync. Download-on-open with a **1.5 GB
+hard cache cap** (pin offline, LRU eviction). EPUB reader with
+finger-following page curl + haptic tick (black/white/sepia), comics
+CBZ/CBR page-by-page, PDF pinch/pan, stable M4B/MP3 player (chapters,
+speed, sleep timer, ±30s, lock-screen via ExoPlayer), EPUB+M4B
+chapter-level read-along, **offline neural TTS** (Piper voices via
+sherpa-onnx, pick/download/preview, per-book voice — NOT Google TTS),
+and an **AI Ask** panel (Gemini primary / Anthropic optional, BYO key,
+spoiler guard). Continue row + saved positions (local, Drive-synced
+when signed in with drive.file scope).
+
+Docs: DESIGN_SPEC_2026-12-13.md · ARCHITECTURE.md · GOOGLE_SETUP.md
+(Casey Google Cloud steps) · TTS.md · AI_ASK.md.
+Demo mode browses public/demo-catalog.json (real Drive metadata);
+sign-in required to download/read. APK: GitHub Actions
+"Build ShelfSort APK" → shelfsort.apk artifact (push needs approval).
+
+---
+
 ShelfSort is a **personal, self-hosted library app** — mostly just for its owner. There is **no Google Play goal** and no account, backend, or paid API. It runs as a web app (and can be wrapped with Capacitor later, purely for personal sideloading if wanted).
 
 ShelfSort is an EPUB library app that:

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged into the app manifest by Gradle. Screen-off playback needs
+     the mediaPlayback foreground service type + its permission
+     (Android 14+ enforces the type-specific permission), a wake lock
+     for MediaPlayer with the screen off, and POST_NOTIFICATIONS
+     declared so the app can request it at runtime (playback works
+     without the grant; only the notification/lock-screen controls
+     depend on it). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <service
+            android:name="com.shelfsort.tts.TtsPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>

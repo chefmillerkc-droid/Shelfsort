@@ -1,0 +1,231 @@
+/* AI Ask bottom sheet. Play Books dark aesthetic
+   (DESIGN_SPEC_2026-12-13): near-black #0e0f12, slate-blue accent
+   #8ab4f8, white primary / grey secondary. ss- prefixed like
+   reader.css / tts.css; inherits --ss-* reader theme vars when
+   mounted inside .ss-reader, dark fallbacks standalone. The sheet
+   stays dark even in white/sepia reader themes, like Play Books
+   chrome sheets. */
+
+.ss-ask-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.ss-ask {
+  --ask-bg: #15171c;
+  --ask-surface: #1f222a;
+  --ask-surface2: #2a2e38;
+  --ask-fg: #f2f3f5;
+  --ask-muted: #9aa0a6;
+  --ask-line: #262a33;
+  --ask-accent: var(--ss-accent, #8ab4f8);
+  --ask-accent-fill: #a8c7fa;
+  --ask-accent-ink: #0b1b33;
+  --ask-danger: #f28b82;
+  width: 100%;
+  max-width: 560px;
+  max-height: 88dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ask-bg);
+  color: var(--ask-fg);
+  border-top: 1px solid var(--ask-line);
+  border-radius: 20px 20px 0 0;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  font-family: Roboto, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  animation: ss-ask-up 0.22s ease-out;
+}
+@keyframes ss-ask-up {
+  from { transform: translateY(24px); opacity: 0.4; }
+  to { transform: none; opacity: 1; }
+}
+
+.ss-ask-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 8px;
+}
+.ss-ask-chip {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--ask-fg);
+  background: var(--ask-surface);
+  border: 1px solid var(--ask-line);
+  border-radius: 999px;
+  padding: 6px 12px;
+}
+.ss-ask-chip span { color: var(--ask-muted); }
+.ss-ask-icon-btn {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: var(--ask-muted);
+  font-size: 16px;
+}
+.ss-ask-icon-btn:active { background: var(--ask-surface2); }
+
+.ss-ask-toggles {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ss-ask-toggles::-webkit-scrollbar { display: none; }
+.ss-ask-toggle {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--ask-line);
+  background: var(--ask-surface);
+  color: var(--ask-muted);
+  text-align: left;
+}
+.ss-ask-toggle.on {
+  background: #26314a;
+  border-color: var(--ask-accent);
+  color: var(--ask-accent);
+}
+.ss-ask-toggle-label { font-size: 13px; font-weight: 600; }
+.ss-ask-toggle-hint { font-size: 11px; opacity: 0.8; }
+
+.ss-ask-settings {
+  border: 1px solid var(--ask-line);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 10px;
+  background: var(--ask-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ss-ask-provider-row { display: flex; gap: 8px; }
+.ss-ask-provider {
+  flex: 1;
+  padding: 9px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ask-line);
+  color: var(--ask-muted);
+  font-size: 14px;
+}
+.ss-ask-provider.sel {
+  background: var(--ask-accent-fill);
+  color: var(--ask-accent-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+.ss-ask-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ask-muted); }
+.ss-ask-field input {
+  background: var(--ask-bg);
+  border: 1px solid var(--ask-line);
+  border-radius: 10px;
+  color: var(--ask-fg);
+  padding: 10px 12px;
+  font-size: 14px;
+  min-width: 0;
+  flex: 1;
+}
+.ss-ask-field input:focus { outline: 1px solid var(--ask-accent); }
+.ss-ask-key-row { display: flex; align-items: center; gap: 8px; }
+.ss-ask-key-row code { color: var(--ask-fg); font-size: 13px; }
+.ss-ask-key-row button {
+  flex: none;
+  color: var(--ask-accent);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 6px;
+}
+.ss-ask-key-row button:disabled { color: var(--ask-muted); opacity: 0.5; }
+.ss-ask-note { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ask-muted); }
+
+.ss-ask-messages {
+  flex: 1;
+  min-height: 120px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 0 10px;
+}
+.ss-ask-empty { color: var(--ask-muted); font-size: 14px; line-height: 1.5; margin: 8px 2px; }
+.ss-ask-msg { max-width: 88%; }
+.ss-ask-msg p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ss-ask-msg.user {
+  align-self: flex-end;
+  background: #26314a;
+  border-radius: 16px 16px 4px 16px;
+  padding: 9px 13px;
+}
+.ss-ask-msg.assistant { align-self: flex-start; padding: 2px 2px 2px 0; }
+.ss-ask-sources {
+  margin: 8px 0 0;
+  padding: 8px 0 0 16px;
+  border-top: 1px solid var(--ask-line);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.ss-ask-sources a { color: var(--ask-accent); text-decoration: none; }
+.ss-ask-error {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(242, 139, 130, 0.16);
+  color: var(--ask-fg);
+}
+
+.ss-ask-composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  border-top: 1px solid var(--ask-line);
+  padding-top: 10px;
+}
+.ss-ask-composer textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  background: var(--ask-surface);
+  border: 1px solid var(--ask-line);
+  border-radius: 16px;
+  color: var(--ask-fg);
+  padding: 10px 14px;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.ss-ask-composer textarea:focus { outline: 1px solid var(--ask-accent); }
+.ss-ask-composer textarea::placeholder { color: var(--ask-muted); }
+.ss-ask-send {
+  flex: none;
+  padding: 11px 18px;
+  border-radius: 999px;
+  background: var(--ask-accent-fill);
+  color: var(--ask-accent-ink);
+  font-weight: 600;
+  font-size: 15px;
+}
+.ss-ask-send:disabled { opacity: 0.4; }
+.ss-ask-send.stop { background: var(--ask-surface2); color: var(--ask-fg); }

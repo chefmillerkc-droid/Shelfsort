@@ -1,0 +1,278 @@
+// TTS tests: sentence splitter, voice catalog, queue engine with a
+// fake synth/player, per-book persistence, web-unavailable behavior.
+// Run: node --test tests/tts.test.mjs
+// Native synthesis/playback itself is device-only (see TTS.md).
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import {
+  DEFAULT_VOICE_ID,
+  TtsUnavailableError,
+  VOICE_CATALOG,
+  chunkForSynthesis,
+  clampPitch,
+  clampSpeed,
+  createTtsEngine,
+  downloadVoice,
+  getBookTtsPrefs,
+  getBookVoice,
+  getTtsSettings,
+  getVoice,
+  listVoices,
+  setBookVoice,
+  setTtsSettings,
+  speakSentences,
+  splitSentences,
+} from '../src/lib/tts.js'
+
+// ---- sentence splitter ----------------------------------------------
+
+test('splitter: basic sentences', () => {
+  assert.deepEqual(
+    splitSentences('The door opened. She stepped inside! Was anyone home?'),
+    ['The door opened.', 'She stepped inside!', 'Was anyone home?'],
+  )
+})
+
+test('splitter: abbreviations do not split', () => {
+  assert.deepEqual(
+    splitSentences('Dr. Vance met Mr. Hale at St. Paul. They talked.'),
+    ['Dr. Vance met Mr. Hale at St. Paul.', 'They talked.'],
+  )
+  assert.deepEqual(
+    splitSentences('It was, e.g., a Tuesday in the U.S. at 3 p.m. sharp.'),
+    ['It was, e.g., a Tuesday in the U.S. at 3 p.m. sharp.'],
+  )
+})
+
+test('splitter: initials and decimals do not split', () => {
+  assert.deepEqual(
+    splitSentences('J. R. R. Tolkien wrote it. The ring weighed 3.14 grams.'),
+    ['J. R. R. Tolkien wrote it.', 'The ring weighed 3.14 grams.'],
+  )
+})
+
+test('splitter: quotes stay with their sentence, attribution merges', () => {
+  assert.deepEqual(
+    splitSentences('"Stop!" she said. He froze.'),
+    ['"Stop!" she said.', 'He froze.'],
+  )
+  assert.deepEqual(
+    splitSentences('“Where are we?” he asked. “Home.”'),
+    ['“Where are we?” he asked.', '“Home.”'],
+  )
+})
+
+test('splitter: ellipses', () => {
+  assert.deepEqual(
+    splitSentences('Wait... what was that? Nothing moved... Then it did.'),
+    ['Wait... what was that?', 'Nothing moved...', 'Then it did.'],
+  )
+})
+
+test('splitter: paragraph breaks are boundaries, junk is dropped', () => {
+  assert.deepEqual(
+    splitSentences('Chapter One\n\nIt began quietly.\n\n\n* * *\n\nYears passed'),
+    ['Chapter One', 'It began quietly.', 'Years passed'],
+  )
+  assert.deepEqual(splitSentences(''), [])
+  assert.deepEqual(splitSentences(null), [])
+  assert.deepEqual(splitSentences('   \n\n  '), [])
+})
+
+test('chunkForSynthesis: short stays whole, long splits at clauses', () => {
+  assert.deepEqual(chunkForSynthesis('Short one.'), ['Short one.'])
+  const long = ('word, '.repeat(80) + 'end.').trim()
+  const chunks = chunkForSynthesis(long, 100)
+  assert.ok(chunks.length > 1)
+  assert.ok(chunks.every((c) => c.length <= 100))
+  assert.equal(chunks.join(' ').replace(/\s+/g, ' '), long)
+})
+
+// ---- catalog ----------------------------------------------------------
+
+test('catalog: 8 English voices, unique ids, sane fields', () => {
+  const voices = listVoices()
+  assert.equal(voices.length, 8)
+  assert.equal(new Set(voices.map((v) => v.id)).size, 8)
+  for (const v of voices) {
+    assert.match(v.id, /^en_(US|GB)-[a-z_]+-medium$/)
+    assert.ok(v.name && v.lang && v.gender)
+    assert.ok(v.sizeMB >= 20 && v.sizeMB <= 120)
+    assert.equal(
+      v.url,
+      `https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-${v.id}.tar.bz2`,
+    )
+    assert.equal(v.modelFile, `${v.id}.onnx`)
+  }
+  assert.ok(getVoice(DEFAULT_VOICE_ID))
+  assert.equal(getVoice('en_US-nope-medium'), null)
+  assert.ok(Object.isFrozen(VOICE_CATALOG))
+})
+
+test('no Google/speechSynthesis fallback anywhere in tts.js', () => {
+  const src = readFileSync(new URL('../src/lib/tts.js', import.meta.url), 'utf8')
+  assert.ok(!src.includes('.speechSynthesis'))
+  assert.ok(!src.includes('SpeechSynthesisUtterance'))
+})
+
+// ---- persistence ------------------------------------------------------
+
+function fakeStorage() {
+  const map = new Map()
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  }
+}
+
+test('per-book voice memory + settings clamps', () => {
+  const storage = fakeStorage()
+  assert.equal(getBookVoice('book-1', storage), null)
+  setBookVoice('book-1', 'en_GB-alan-medium', storage)
+  assert.equal(getBookVoice('book-1', storage), 'en_GB-alan-medium')
+  assert.equal(getBookVoice('book-2', storage), null)
+  setBookVoice('book-1', 'not-a-voice', storage)
+  assert.equal(getBookVoice('book-1', storage), null)
+
+  assert.deepEqual(getTtsSettings(storage), { speed: 1, pitch: 1 })
+  setTtsSettings({ speed: 5, pitch: 0.1 }, storage)
+  assert.deepEqual(getTtsSettings(storage), { speed: 2, pitch: 0.5 })
+  assert.equal(clampSpeed(0.1), 0.75)
+  assert.equal(clampPitch(9), 1.5)
+
+  setBookVoice('book-9', 'en_US-ryan-medium', storage)
+  assert.deepEqual(getBookTtsPrefs('book-9', storage), {
+    voiceId: 'en_US-ryan-medium', speed: 2, pitch: 0.5,
+  })
+  assert.equal(getBookTtsPrefs('unknown', storage).voiceId, DEFAULT_VOICE_ID)
+})
+
+// ---- queue engine with fake synth/player ------------------------------
+
+function fakeAdapters({ synthDelay = 0 } = {}) {
+  const calls = { ensured: [], synthesized: [], played: [], pauses: 0, resumes: 0, stops: 0 }
+  let endPlay = null
+  const adapters = {
+    calls,
+    async ensureVoice(voiceId) { calls.ensured.push(voiceId) },
+    async synthesize(text, { voiceId, speed }) {
+      calls.synthesized.push({ text, voiceId, speed })
+      if (synthDelay) await new Promise((r) => setTimeout(r, synthDelay))
+      return { uri: `fake://${calls.synthesized.length}`, durationMs: 100 }
+    },
+    play(uri, { pitch }) {
+      calls.played.push({ uri, pitch })
+      return new Promise((resolve) => { endPlay = resolve })
+    },
+    finishClip() { const r = endPlay; endPlay = null; r?.() },
+    async pause() { calls.pauses++ },
+    async resume() { calls.resumes++ },
+    async stop() { calls.stops++; const r = endPlay; endPlay = null; r?.() },
+  }
+  return adapters
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0))
+
+test('queue: speaks in order, prefetches next, fires onSentence/onDone', async () => {
+  const fake = fakeAdapters()
+  const engine = createTtsEngine(fake)
+  const heard = []
+  let done = false
+  const speaking = engine.speakSentences(['One.', 'Two.', 'Three.'], {
+    voiceId: 'en_US-amy-medium',
+    onSentence: (i) => heard.push(i),
+    onDone: () => { done = true },
+  })
+  await tick(); await tick()
+  // First clip playing, second already synthesized (prefetch).
+  assert.deepEqual(heard, [0])
+  assert.equal(fake.calls.synthesized.length, 2)
+  assert.equal(fake.calls.played.length, 1)
+  fake.finishClip(); await tick(); await tick()
+  assert.deepEqual(heard, [0, 1])
+  assert.equal(fake.calls.synthesized.length, 3)
+  fake.finishClip(); await tick(); await tick()
+  assert.deepEqual(heard, [0, 1, 2])
+  fake.finishClip()
+  await speaking
+  assert.equal(done, true)
+  assert.equal(engine.state, 'idle')
+  assert.deepEqual(fake.calls.ensured, ['en_US-amy-medium'])
+})
+
+test('queue: startIndex skips earlier sentences', async () => {
+  const fake = fakeAdapters()
+  const engine = createTtsEngine(fake)
+  const heard = []
+  const speaking = engine.speakSentences(['One.', 'Two.', 'Three.'], {
+    startIndex: 2,
+    onSentence: (i) => heard.push(i),
+  })
+  await tick(); await tick()
+  assert.deepEqual(heard, [2])
+  assert.deepEqual(fake.calls.synthesized.map((s) => s.text), ['Three.'])
+  fake.finishClip()
+  await speaking
+})
+
+test('queue: pause/resume/stop', async () => {
+  const fake = fakeAdapters()
+  const engine = createTtsEngine(fake)
+  const speaking = engine.speakSentences(['One.', 'Two.'], {})
+  await tick(); await tick()
+  await engine.pause()
+  assert.equal(engine.state, 'paused')
+  assert.equal(fake.calls.pauses, 1)
+  await engine.resume()
+  assert.equal(engine.state, 'speaking')
+  assert.equal(fake.calls.resumes, 1)
+  await engine.stop()
+  assert.equal(engine.state, 'idle')
+  assert.equal(fake.calls.stops, 1)
+  await speaking // resolves, does not hang or throw
+})
+
+test('queue: synth error surfaces via onError, state resets', async () => {
+  const fake = fakeAdapters()
+  fake.synthesize = async () => { throw new Error('model missing') }
+  const engine = createTtsEngine(fake)
+  let caught = null
+  await engine.speakSentences(['One.'], { onError: (e) => { caught = e } })
+  assert.equal(caught.message, 'model missing')
+  assert.equal(engine.state, 'idle')
+})
+
+test('queue: speed/pitch changes apply to next chunk', async () => {
+  const fake = fakeAdapters()
+  const engine = createTtsEngine(fake)
+  const speaking = engine.speakSentences(['One.', 'Two.', 'Three.'], {
+    speed: 1, pitch: 1,
+  })
+  await tick(); await tick()
+  engine.setSpeed(1.5)
+  engine.setPitch(0.8)
+  fake.finishClip(); await tick(); await tick()
+  fake.finishClip(); await tick(); await tick()
+  // Chunk 3 synthesized after the change; clip 2 played after it.
+  assert.equal(fake.calls.synthesized[2].speed, 1.5)
+  assert.equal(fake.calls.played[1].pitch, 0.8)
+  fake.finishClip()
+  await speaking
+})
+
+// ---- web behavior -----------------------------------------------------
+
+test('web/node: speaking and downloading reject as unavailable, no fallback', async () => {
+  await assert.rejects(
+    () => speakSentences(['Hello.'], {}),
+    (err) => err instanceof TtsUnavailableError && /Android app/.test(err.message),
+  )
+  await assert.rejects(
+    () => downloadVoice(DEFAULT_VOICE_ID),
+    (err) => err instanceof TtsUnavailableError,
+  )
+  await assert.rejects(() => downloadVoice('nope'), /Unknown voice/)
+})

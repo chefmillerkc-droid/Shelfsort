@@ -1,0 +1,195 @@
+/* Listen-mode TTS bar + voice picker sheet.
+   Play Books dark aesthetic (DESIGN_SPEC_2026-12-13): near-black,
+   slate-blue accent #8ab4f8, white primary / grey secondary text.
+   ss- prefixed like reader.css; inherits --ss-* reader theme vars when
+   mounted inside .ss-reader, with dark fallbacks standalone. */
+
+.ss-tts {
+  --tts-bg: var(--ss-chrome, rgba(14, 15, 18, 0.97));
+  --tts-fg: var(--ss-fg, #fff);
+  --tts-muted: var(--ss-muted, #9a9a9a);
+  --tts-line: var(--ss-line, rgba(255, 255, 255, 0.14));
+  --tts-accent: var(--ss-accent, #8ab4f8);
+  background: var(--tts-bg);
+  color: var(--tts-fg);
+  border-top: 1px solid var(--tts-line);
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.ss-tts-unavailable,
+.ss-tts-error {
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: 10px;
+  margin-bottom: 8px;
+  background: rgba(138, 180, 248, 0.12);
+  color: var(--tts-fg);
+}
+.ss-tts-error { background: rgba(242, 139, 130, 0.16); }
+
+.ss-tts-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ss-tts-play {
+  appearance: none;
+  border: none;
+  cursor: pointer;
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--tts-accent);
+  color: #0e0f12;
+  font-size: 20px;
+  line-height: 1;
+}
+.ss-tts-play:disabled { opacity: 0.4; cursor: default; }
+
+.ss-tts-btn {
+  appearance: none;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--tts-fg);
+  font: inherit;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 12px;
+}
+.ss-tts-btn:disabled { opacity: 0.35; cursor: default; }
+
+.ss-tts-voice {
+  appearance: none;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 4px;
+}
+.ss-tts-voice-name { font-size: 15px; font-weight: 600; }
+.ss-tts-voice-sub { font-size: 12px; color: var(--tts-muted); }
+.ss-tts-voice-blurb { font-size: 12px; color: var(--tts-muted); line-height: 1.4; }
+
+.ss-tts-sliders {
+  display: flex;
+  gap: 18px;
+  margin-top: 6px;
+}
+.ss-tts-slider {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--tts-muted);
+}
+.ss-tts-slider input[type='range'] {
+  width: 100%;
+  accent-color: var(--tts-accent);
+  min-height: 32px;
+}
+
+.ss-tts-note {
+  font-size: 12px;
+  color: var(--tts-muted);
+  line-height: 1.45;
+  margin-top: 4px;
+}
+
+/* ---- voice picker sheet ---- */
+.ss-tts-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: flex-end;
+}
+.ss-tts-sheet {
+  width: 100%;
+  max-height: 86dvh;
+  overflow-y: auto;
+  background: #17191e;
+  color: #fff;
+  border-radius: 20px 20px 0 0;
+  padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+.ss-tts-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.ss-tts-voice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ss-tts-voice-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+}
+.ss-tts-voice-row.ss-selected { background: rgba(138, 180, 248, 0.12); }
+.ss-tts-voice-main {
+  appearance: none;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+}
+.ss-tts-voice-actions {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.ss-tts-chip {
+  appearance: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(138, 180, 248, 0.55);
+  background: transparent;
+  color: #8ab4f8;
+}
+.ss-tts-chip:disabled { opacity: 0.4; cursor: default; }
+.ss-tts-chip.ss-danger {
+  border-color: rgba(242, 139, 130, 0.5);
+  color: #f28b82;
+}
+.ss-tts-progress {
+  font-size: 13px;
+  color: #8ab4f8;
+  min-width: 44px;
+  text-align: center;
+}

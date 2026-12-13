@@ -51,7 +51,7 @@ function parseChpl(dv, box, durationSec) {
   const end = box.dataEnd
   // Try several plausible header offsets; an entry is
   // uint64 start + uint8 title-length + title bytes.
-  for (const headerSkip of [0, 4, 5, 8]) {
+  for (const headerSkip of [9, 0, 4, 5, 8]) {
     let pos = data + headerSkip
     if (pos + 4 > end) continue
     // Some layouts store a count first; try both "count then

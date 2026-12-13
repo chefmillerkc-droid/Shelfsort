@@ -73,7 +73,7 @@ async function ensureCoverUri(book) {
 // Build an HTML <audio> controller with the same surface as the native
 // one, so AudioPlayer / ReadAlongView never care which backend won.
 function createHtmlController({ fileBuf, fileName, startPosition, cbs }) {
-  const type = mimeFor(fileName)
+  const type = /\.mp3$/i.test(fileName||'') ? 'audio/mpeg' : 'audio/mp4'
   const url = URL.createObjectURL(new Blob([fileBuf], { type }))
   const el = new Audio()
   el.src = url

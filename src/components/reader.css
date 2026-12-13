@@ -1,0 +1,246 @@
+/* ShelfSort EPUB reader + page curl (2026-12-13 spec).
+   Play Books reference: pure-black / white / sepia pages, serif
+   justified text, generous line-height, small grey footer with
+   "N pages left in chapter" left and book % right. All classes are
+   ss- prefixed so nothing collides with the app shell's styles.css.
+   The one exception: lib/paginate.js creates .reader-page-measure
+   inside our measurer — styled below, scoped under .ss-reader. */
+
+.ss-reader {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--ss-bg);
+  color: var(--ss-fg);
+  font-family: Georgia, 'Iowan Old Style', 'Times New Roman', serif;
+  -webkit-tap-highlight-color: transparent;
+}
+.ss-theme-black { --ss-bg: #000; --ss-fg: #e8e8e8; --ss-muted: #9a9a9a; --ss-chrome: rgba(0,0,0,.92); --ss-line: rgba(255,255,255,.14); --ss-accent: #8ab4f8; }
+.ss-theme-white { --ss-bg: #fff; --ss-fg: #1a1a1a; --ss-muted: #6b6b6b; --ss-chrome: rgba(255,255,255,.94); --ss-line: rgba(0,0,0,.12); --ss-accent: #1a56c4; }
+.ss-theme-sepia { --ss-bg: #f4ecd8; --ss-fg: #433422; --ss-muted: #8a7757; --ss-chrome: rgba(244,236,216,.95); --ss-line: rgba(67,52,34,.18); --ss-accent: #8a5a1e; }
+
+/* ---- chrome ---- */
+.ss-reader-chrome {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  padding-top: max(6px, env(safe-area-inset-top));
+  background: var(--ss-chrome);
+  border-bottom: 1px solid var(--ss-line);
+  transition: opacity .18s ease, transform .18s ease;
+  z-index: 5;
+}
+.ss-reader-chrome.ss-hidden { opacity: 0; transform: translateY(-100%); pointer-events: none; position: absolute; top: 0; left: 0; right: 0; }
+.ss-reader-heading { flex: 1; min-width: 0; padding: 0 6px; }
+.ss-reader-title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ss-reader-chapter { font-size: 12px; color: var(--ss-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ss-icon-btn, .ss-text-btn, .ss-footer-btn {
+  appearance: none;
+  background: none;
+  border: none;
+  color: var(--ss-fg);
+  font: inherit;
+  cursor: pointer;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 22px;
+  font-size: 17px;
+}
+.ss-icon-btn:active, .ss-text-btn:active { background: var(--ss-line); }
+.ss-aa { font-size: 16px; font-weight: 600; }
+.ss-text-btn { font-size: 14px; white-space: nowrap; }
+.ss-text-btn:disabled, .ss-footer-btn:disabled { opacity: .35; cursor: default; }
+
+/* ---- settings ---- */
+.ss-reader-settings {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--ss-chrome);
+  border-bottom: 1px solid var(--ss-line);
+  z-index: 5;
+  font-family: system-ui, sans-serif;
+}
+.ss-theme-row { display: flex; gap: 8px; }
+.ss-swatch {
+  appearance: none;
+  font: inherit;
+  font-size: 13px;
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: 20px;
+  border: 2px solid var(--ss-line);
+  cursor: pointer;
+}
+.ss-swatch-black { background: #000; color: #e8e8e8; }
+.ss-swatch-white { background: #fff; color: #1a1a1a; }
+.ss-swatch-sepia { background: #f4ecd8; color: #433422; }
+.ss-swatch.ss-selected { border-color: var(--ss-accent); }
+.ss-font-row { display: flex; align-items: center; gap: 2px; }
+.ss-font-size { font-size: 13px; color: var(--ss-muted); min-width: 42px; text-align: center; }
+
+/* ---- stage / pages ---- */
+.ss-reader-stagewrap { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+.ss-reader-status {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  color: var(--ss-muted);
+  font-family: system-ui, sans-serif;
+  font-size: 15px;
+}
+.ss-curl-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  perspective: 1600px;
+  touch-action: none; /* the curl owns horizontal drags; no scroll here */
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ss-curl-under, .ss-curl-top { position: absolute; inset: 0; }
+.ss-curl-top { backface-visibility: hidden; will-change: transform; }
+.ss-curl-shade, .ss-curl-cast { position: absolute; inset: 0; pointer-events: none; }
+
+/* Page layers are OPAQUE in the theme colour — a transparent turning
+   page would show the under-page's text straight through it. */
+.ss-page {
+  position: absolute;
+  inset: 0;
+  background: var(--ss-bg);
+  color: var(--ss-fg);
+  overflow: hidden;
+}
+.ss-page-inner,
+.ss-reader .reader-page-measure {
+  box-sizing: border-box;
+  height: 100%;
+  padding: var(--ss-pad-top, 14px) var(--ss-pad-x, 26px) var(--ss-pad-bottom, 10px);
+  font-size: var(--ss-font-size, 19px);
+  line-height: 1.65;
+  text-align: justify;
+  hyphens: auto;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+.ss-page-placeholder { display: flex; align-items: center; justify-content: center; text-align: center; color: var(--ss-muted); }
+
+/* EPUB content: inherit the reader's face/colour, whatever the book
+   baked in (black text / white boxes would vanish on the black theme). */
+.ss-page-inner *, .ss-reader .reader-page-measure * {
+  font-family: inherit !important;
+  color: inherit !important;
+  background-color: transparent !important;
+  max-width: 100% !important;
+  box-sizing: border-box;
+}
+.ss-page-inner p, .ss-reader .reader-page-measure p { margin: 0; text-indent: 1.4em; }
+.ss-page-inner p:first-child, .ss-reader .reader-page-measure p:first-child { text-indent: 0; }
+.ss-page-inner h1, .ss-page-inner h2, .ss-page-inner h3,
+.ss-reader .reader-page-measure h1, .ss-reader .reader-page-measure h2, .ss-reader .reader-page-measure h3 {
+  text-align: left; line-height: 1.3; margin: .6em 0 .8em;
+}
+.ss-page-inner img, .ss-reader .reader-page-measure img {
+  display: block;
+  margin: 0 auto;
+  height: auto;
+  max-height: calc(100dvh - 170px);
+  object-fit: contain;
+}
+.ss-page-inner pre, .ss-reader .reader-page-measure pre { white-space: pre-wrap; overflow-x: clip; text-align: left; }
+.ss-page-inner table, .ss-reader .reader-page-measure table { table-layout: fixed; width: 100%; }
+.ss-page-inner a { color: var(--ss-accent) !important; text-decoration: none; }
+
+/* Hidden measurer: width/font set inline to match the visible page;
+   the .reader-page-measure child paginate.js creates gets the same
+   typography as .ss-page-inner above, minus fixed height. */
+.ss-reader-measurer {
+  position: absolute;
+  left: -99999px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.ss-reader .reader-page-measure { height: auto; padding-top: 0; padding-bottom: 0; padding-left: 0; padding-right: 0; }
+
+/* Scroll fallback (pagination failed): never clip. */
+.ss-reader-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--ss-bg);
+  color: var(--ss-fg);
+}
+.ss-reader-scroll img { max-height: none; }
+
+/* ---- footer ---- */
+.ss-reader-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 18px;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+  font-family: system-ui, sans-serif;
+  font-size: 12.5px;
+  color: var(--ss-muted);
+  background: var(--ss-bg);
+}
+.ss-footer-btn { font-family: system-ui, sans-serif; font-size: 13px; color: var(--ss-muted); min-height: 36px; padding: 4px 6px; }
+
+/* ---- chapter drawer ---- */
+.ss-drawer-backdrop { position: absolute; inset: 0; z-index: 10; background: rgba(0,0,0,.5); }
+.ss-drawer {
+  position: absolute;
+  top: 0; bottom: 0; left: 0;
+  width: min(320px, 84vw);
+  overflow-y: auto;
+  background: var(--ss-bg);
+  color: var(--ss-fg);
+  border-right: 1px solid var(--ss-line);
+  padding: max(14px, env(safe-area-inset-top)) 0 20px;
+  font-family: system-ui, sans-serif;
+}
+.ss-drawer-title { font-size: 16px; font-weight: 600; padding: 4px 18px 12px; border-bottom: 1px solid var(--ss-line); }
+.ss-drawer-item {
+  appearance: none;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--ss-line);
+  color: var(--ss-fg);
+  font: inherit;
+  font-size: 14.5px;
+  text-align: left;
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+.ss-drawer-item.ss-current { color: var(--ss-accent); font-weight: 600; }
+.ss-drawer-item-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-drawer-item-here { flex: none; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--ss-muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-reader-chrome { transition: none; }
+}

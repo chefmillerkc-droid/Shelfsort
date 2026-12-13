@@ -1,0 +1,462 @@
+// Google Drive layer: sign-in, recursive metadata index of the shelf
+// folders, file download with progress, and the positions file.
+//
+// Auth model (personal sideloaded app, see GOOGLE_SETUP.md):
+//   Web    — Google Identity Services token client, VITE_GOOGLE_CLIENT_ID.
+//   Native — @capgo/capacitor-social-login (Android Credential Manager).
+//            Google blocks OAuth in embedded WebViews
+//            (disallowed_useragent), so the GIS flow cannot run inside
+//            the Capacitor WebView; native sign-in is the only route.
+//            The plugin is initialized with the WEB client ID; an
+//            Android OAuth client (package com.shelfsort.app + signing
+//            SHA-1) must also exist in Google Cloud. Custom Drive
+//            scopes on Android additionally require MainActivity to
+//            implement ModifiedMainActivityForSocialLoginPlugin and
+//            forward onActivityResult — android/ is generated in CI,
+//            so that patch must be a CI step or a committed android/
+//            (flagged in GOOGLE_SETUP.md; workflow is coordinator-owned).
+//   Scopes — drive.readonly for the library. drive.file is requested
+//            only for positions sync, because drive.readonly CANNOT
+//            write: the positions file lives in the hidden per-app
+//            appDataFolder and drive.file can touch only files this
+//            app created. Without that scope, positions are local-only
+//            and every positions call still succeeds locally.
+//
+// Indexing is metadata only (id/name/size/mime/path). Bytes move only
+// when downloadFile() is called, normally via cache.ensure() on open.
+// No prefetching, no metadata guessing, no conversion.
+
+import {
+  driveConfig,
+  isDriveConfigured,
+  isNativeAuthConfigured,
+  DRIVE_FILE_SCOPE,
+} from './driveConfig.js'
+import { normalizeItems } from './catalogDrive.js'
+
+export class DriveError extends Error {
+  constructor(message, status = 0) {
+    super(message)
+    this.name = 'DriveError'
+    this.status = status
+  }
+}
+
+const DRIVE_API = 'https://www.googleapis.com/drive/v3'
+const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3'
+const GIS_SRC = 'https://accounts.google.com/gsi/client'
+const FOLDER_MIME = 'application/vnd.google-apps.folder'
+const POSITIONS_LOCAL_KEY = 'shelfsort.positions.v1'
+
+// --- Platform / token state -----------------------------------------
+
+export function isNativePlatform() {
+  try {
+    return Boolean(globalThis.Capacitor?.isNativePlatform?.())
+  } catch {
+    return false
+  }
+}
+
+let token = null // { accessToken, expiresAt, scope }
+
+export function getAccessToken() {
+  if (token && token.expiresAt && Date.now() > token.expiresAt) token = null
+  return token?.accessToken || null
+}
+export function isSignedIn() {
+  return Boolean(getAccessToken())
+}
+export function grantedScopes() {
+  return token?.scope ? token.scope.split(' ').filter(Boolean) : []
+}
+function hasScope(scope) {
+  const granted = grantedScopes()
+  // Unknown scope list (e.g. token injected by a native plugin): let
+  // the API call decide and fall back gracefully on a 403.
+  return granted.length === 0 || granted.includes(scope)
+}
+
+// A native auth plugin (once installed) or a test can inject its token
+// here; everything below only needs a bearer token.
+export function setAccessToken(accessToken, { expiresInSec = 3600, scope = '' } = {}) {
+  token = accessToken
+    ? { accessToken, expiresAt: Date.now() + expiresInSec * 1000, scope }
+    : null
+}
+
+export function signOut() {
+  const accessToken = token?.accessToken
+  token = null
+  try {
+    globalThis.google?.accounts?.oauth2?.revoke?.(accessToken, () => {})
+  } catch { /* revocation is best-effort; local token is already gone */ }
+  if (isNativePlatform()) {
+    // Best-effort; local token above is already cleared either way.
+    import('@capgo/capacitor-social-login')
+      .then(({ SocialLogin }) => SocialLogin.logout({ provider: 'google' }))
+      .catch(() => {})
+  }
+}
+
+// --- Sign-in ----------------------------------------------------------
+
+let gisPromise = null
+function loadGis() {
+  if (globalThis.google?.accounts?.oauth2) return Promise.resolve()
+  if (!gisPromise) {
+    gisPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script')
+      script.src = GIS_SRC
+      script.async = true
+      script.onload = () => resolve()
+      script.onerror = () => reject(new DriveError('Could not load Google Identity Services'))
+      document.head.appendChild(script)
+    })
+  }
+  return gisPromise
+}
+
+// signIn()                        -> drive.readonly (library only)
+// signIn({ positionsSync: true }) -> + drive.file (positions file)
+// Native always requests both scopes in one Credential Manager consent
+// (see signInNative). Resolves { accessToken, scope }. Throws
+// DriveError with a plain explanation when unconfigured — the UI
+// shows demo mode instead.
+export async function signIn({ positionsSync = false, config = driveConfig } = {}) {
+  if (isNativePlatform()) {
+    if (!isNativeAuthConfigured(config)) {
+      throw new DriveError(
+        'Native Google OAuth not configured: set VITE_GOOGLE_CLIENT_ID to ' +
+        'the Web client ID and register the Android client (package ' +
+        'com.shelfsort.app + signing SHA-1) — exact steps in GOOGLE_SETUP.md.',
+      )
+    }
+    return signInNative(config)
+  }
+  if (!isDriveConfigured(config)) {
+    throw new DriveError(
+      'Google sign-in not configured: set VITE_GOOGLE_CLIENT_ID ' +
+      '(see GOOGLE_SETUP.md and .env.example). Demo mode needs no sign-in.',
+    )
+  }
+  await loadGis()
+  const scopes = positionsSync ? config.positionsScopes : config.scopes
+  return new Promise((resolve, reject) => {
+    const client = globalThis.google.accounts.oauth2.initTokenClient({
+      client_id: config.clientId,
+      scope: scopes.join(' '),
+      callback: (response) => {
+        if (response.error) {
+          reject(new DriveError(`Google sign-in failed: ${response.error}`))
+          return
+        }
+        setAccessToken(response.access_token, {
+          expiresInSec: Number(response.expires_in) || 3600,
+          scope: response.scope || scopes.join(' '),
+        })
+        resolve({ accessToken: response.access_token, scope: token.scope })
+      },
+      error_callback: (err) =>
+        reject(new DriveError(`Google sign-in failed: ${err?.type || 'unknown error'}`)),
+    })
+    // Empty prompt reuses an existing grant silently when possible;
+    // first sign-in (or a new scope) shows Google's consent screen.
+    client.requestAccessToken({ prompt: '' })
+  })
+}
+
+// Native: Credential Manager via @capgo/capacitor-social-login.
+// Requests BOTH scopes in one consent (drive.readonly for the library,
+// drive.file for the positions file) — re-prompting later for an extra
+// scope through Credential Manager is clunky, and drive.file can only
+// touch files this app created. Requires the MainActivity marker
+// interface (see header); without it the plugin rejects custom scopes
+// and that error is surfaced verbatim below.
+let nativeInitializedFor = null
+async function signInNative(config) {
+  let SocialLogin
+  try {
+    ;({ SocialLogin } = await import('@capgo/capacitor-social-login'))
+  } catch {
+    throw new DriveError(
+      'Native Google OAuth not configured: @capgo/capacitor-social-login ' +
+      'is not available in this build. See GOOGLE_SETUP.md.',
+    )
+  }
+  if (nativeInitializedFor !== config.clientId) {
+    await SocialLogin.initialize({
+      google: { webClientId: config.clientId, mode: 'online' },
+    })
+    nativeInitializedFor = config.clientId
+  }
+  let result
+  try {
+    ;({ result } = await SocialLogin.login({
+      provider: 'google',
+      options: { scopes: [...config.positionsScopes] },
+    }))
+  } catch (err) {
+    throw new DriveError(
+      `Native Google sign-in failed: ${err?.message || err}. ` +
+      'If this mentions scopes or MainActivity, the ' +
+      'ModifiedMainActivityForSocialLoginPlugin patch is missing from ' +
+      'the Android build (GOOGLE_SETUP.md). Error [28444] means the ' +
+      'Android OAuth client package/SHA-1 does not match this APK.',
+    )
+  }
+  const accessToken = result?.accessToken?.token
+  if (!accessToken) {
+    throw new DriveError(
+      'Native Google sign-in returned no access token (only an ID token). ' +
+      'Drive needs the access token — check the MainActivity scope patch ' +
+      'and that drive scopes were granted (GOOGLE_SETUP.md).',
+    )
+  }
+  const expiresAt = Date.parse(result.accessToken.expires || '')
+  setAccessToken(accessToken, {
+    expiresInSec: Number.isFinite(expiresAt)
+      ? Math.max(60, (expiresAt - Date.now()) / 1000)
+      : 3600,
+    // Plugin permission names may be short forms, not scope URLs;
+    // login succeeding with both scopes requested is the grant signal,
+    // and positions calls still fall back locally on any 403.
+    scope: config.positionsScopes.join(' '),
+  })
+  return { accessToken, scope: token.scope }
+}
+
+export const signInForPositionsSync = (opts) => signIn({ ...opts, positionsSync: true })
+
+// --- Drive REST -------------------------------------------------------
+
+async function driveFetch(url, { method = 'GET', body, headers = {}, signal } = {}) {
+  const accessToken = getAccessToken()
+  if (!accessToken) throw new DriveError('Not signed in to Google Drive', 401)
+  const res = await fetch(url, {
+    method,
+    body,
+    signal,
+    headers: { Authorization: `Bearer ${accessToken}`, ...headers },
+  })
+  if (!res.ok) {
+    if (res.status === 401) token = null // expired/revoked: force re-sign-in
+    let detail = ''
+    try {
+      detail = (await res.clone().json())?.error?.message || ''
+    } catch { /* non-JSON error body */ }
+    throw new DriveError(`Drive request failed (${res.status})${detail ? `: ${detail}` : ''}`, res.status)
+  }
+  return res
+}
+
+const escapeQueryValue = (v) => String(v).replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+
+// Paginated files.list. Metadata fields only — never file contents.
+async function listFiles(query, { spaces = 'drive', orderBy } = {}) {
+  const files = []
+  let pageToken = ''
+  do {
+    const params = new URLSearchParams({
+      q: query,
+      spaces,
+      pageSize: '1000',
+      fields: 'nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime)',
+    })
+    if (orderBy) params.set('orderBy', orderBy)
+    if (pageToken) params.set('pageToken', pageToken)
+    const res = await driveFetch(`${DRIVE_API}/files?${params}`)
+    const data = await res.json()
+    files.push(...(data.files || []))
+    pageToken = data.nextPageToken || ''
+  } while (pageToken)
+  return files
+}
+
+// Locate the shelf folders by exact name at any level of My Drive.
+// If Casey ever has two folders with the same shelf name, the oldest
+// wins (the original library folder) — documented in GOOGLE_SETUP.md.
+export async function findShelfFolders(config = driveConfig) {
+  const names = config.shelfFolders.map((n) => `name = '${escapeQueryValue(n)}'`).join(' or ')
+  const folders = await listFiles(
+    `(${names}) and mimeType = '${FOLDER_MIME}' and trashed = false`,
+    { orderBy: 'createdTime' },
+  )
+  const byName = new Map()
+  for (const folder of folders) {
+    if (!byName.has(folder.name)) byName.set(folder.name, folder)
+  }
+  return config.shelfFolders
+    .filter((name) => byName.has(name))
+    .map((name) => ({ name, id: byName.get(name).id }))
+}
+
+// Recursive metadata index of every shelf folder. Returns normalized
+// catalog items (see catalogDrive.js) whose paths mirror Drive exactly:
+// "Books/Adam Binder/01 - White Trash Warlock - David R. Slayton.epub".
+// onProgress({ shelf, foldersDone, filesFound }) is optional.
+export async function indexDrive({ onProgress, config = driveConfig } = {}) {
+  const shelves = await findShelfFolders(config)
+  const raw = []
+  let foldersDone = 0
+  for (const shelf of shelves) {
+    const queue = [{ id: shelf.id, path: shelf.name }]
+    while (queue.length) {
+      const folder = queue.shift()
+      const children = await listFiles(
+        `'${escapeQueryValue(folder.id)}' in parents and trashed = false`,
+      )
+      for (const child of children) {
+        const childPath = `${folder.path}/${child.name}`
+        if (child.mimeType === FOLDER_MIME) {
+          queue.push({ id: child.id, path: childPath })
+        } else {
+          raw.push({
+            id: child.id,
+            name: child.name,
+            size: Number(child.size) || 0,
+            mimeType: child.mimeType || '',
+            path: childPath,
+          })
+        }
+      }
+      foldersDone++
+      onProgress?.({ shelf: shelf.name, foldersDone, filesFound: raw.length })
+    }
+  }
+  return normalizeItems(raw)
+}
+
+// Download one file as a Blob, reporting { loaded, total, percent }.
+// total falls back to the catalog size when Drive omits Content-Length.
+export async function downloadFile(itemOrId, { onProgress, signal } = {}) {
+  const id = typeof itemOrId === 'string' ? itemOrId : itemOrId?.id
+  if (!id) throw new DriveError('downloadFile: item id is required')
+  const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(id)}?alt=media`, { signal })
+  const total = Number(res.headers.get('content-length')) || itemOrId?.size || 0
+  const mimeType = itemOrId?.mimeType || res.headers.get('content-type') || ''
+  if (!res.body?.getReader) {
+    const blob = await res.blob()
+    onProgress?.({ loaded: blob.size, total: total || blob.size, percent: 100 })
+    return blob
+  }
+  const reader = res.body.getReader()
+  const chunks = []
+  let loaded = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    loaded += value.byteLength
+    onProgress?.({ loaded, total, percent: total ? Math.min(100, (loaded / total) * 100) : null })
+  }
+  return new Blob(chunks, { type: mimeType })
+}
+
+// Adapter matching cache.ensure(item, fetchFn, onProgress).
+export const driveFetchFn = (item, onProgress) => downloadFile(item, { onProgress })
+
+// --- Positions file ---------------------------------------------------
+// Shape is opaque to this layer: { [itemId]: { ..., updatedAt } }.
+// Local copy is always written first and is the fallback whenever
+// Drive sync is unavailable (no sign-in, readonly-only token, offline,
+// API error) — positions are never lost because sync failed.
+
+let memoryPositions = null
+function readLocalPositions() {
+  try {
+    const raw = globalThis.localStorage?.getItem(POSITIONS_LOCAL_KEY)
+    if (raw) return JSON.parse(raw)
+  } catch { /* storage unavailable */ }
+  return memoryPositions || {}
+}
+function writeLocalPositions(positions) {
+  memoryPositions = positions
+  try {
+    globalThis.localStorage?.setItem(POSITIONS_LOCAL_KEY, JSON.stringify(positions))
+  } catch { /* memory copy above still holds for this session */ }
+}
+
+// Newer updatedAt wins per item; entries without updatedAt lose to
+// entries with one. Pure, exported for tests/UI reuse.
+export function mergePositions(a = {}, b = {}) {
+  const merged = { ...a }
+  for (const [id, entry] of Object.entries(b)) {
+    const existing = merged[id]
+    if (!existing || (entry?.updatedAt || 0) >= (existing?.updatedAt || 0)) {
+      merged[id] = entry
+    }
+  }
+  return merged
+}
+
+async function findPositionsFile(config) {
+  const files = await listFiles(
+    `name = '${escapeQueryValue(config.positionsFileName)}' and trashed = false`,
+    { spaces: 'appDataFolder' },
+  )
+  return files[0] || null
+}
+
+function positionsSyncUnavailableReason() {
+  if (!isSignedIn()) return 'not signed in'
+  if (!hasScope(DRIVE_FILE_SCOPE)) {
+    return 'drive.readonly cannot write — sign in with positions sync (drive.file) to enable Drive positions'
+  }
+  return null
+}
+
+// -> { positions, source: 'drive'|'local', synced, reason? }
+export async function readPositions({ config = driveConfig } = {}) {
+  const local = readLocalPositions()
+  const reason = positionsSyncUnavailableReason()
+  if (reason) return { positions: local, source: 'local', synced: false, reason }
+  try {
+    const file = await findPositionsFile(config)
+    if (!file) return { positions: local, source: 'local', synced: true }
+    const blob = await downloadFile(file.id)
+    const remote = JSON.parse(await blob.text())
+    const merged = mergePositions(local, remote)
+    writeLocalPositions(merged)
+    return { positions: merged, source: 'drive', synced: true }
+  } catch (err) {
+    return { positions: local, source: 'local', synced: false, reason: err.message }
+  }
+}
+
+// -> { synced, source: 'drive'|'local', reason? }  (never throws for
+//    sync problems; the local write has already happened)
+export async function writePositions(positions, { config = driveConfig } = {}) {
+  writeLocalPositions(positions)
+  const reason = positionsSyncUnavailableReason()
+  if (reason) return { synced: false, source: 'local', reason }
+  try {
+    const existing = await findPositionsFile(config)
+    const body = JSON.stringify(positions)
+    if (existing) {
+      await driveFetch(`${DRIVE_UPLOAD_API}/files/${encodeURIComponent(existing.id)}?uploadType=media`, {
+        method: 'PATCH',
+        body,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    } else {
+      const boundary = `shelfsort-${Date.now()}`
+      const metadata = JSON.stringify({
+        name: config.positionsFileName,
+        parents: ['appDataFolder'],
+        mimeType: 'application/json',
+      })
+      await driveFetch(`${DRIVE_UPLOAD_API}/files?uploadType=multipart`, {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body:
+          `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+          `--${boundary}\r\nContent-Type: application/json\r\n\r\n${body}\r\n` +
+          `--${boundary}--`,
+      })
+    }
+    return { synced: true, source: 'drive' }
+  } catch (err) {
+    return { synced: false, source: 'local', reason: err.message }
+  }
+}

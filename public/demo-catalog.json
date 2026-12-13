@@ -1,0 +1,34 @@
+{
+ "generatedFrom": "synthetic demo",
+ "count": 4,
+ "items": [
+  {
+   "id": "demo1",
+   "name": "01 - The Final Empire - Brandon Sanderson.epub",
+   "size": 1200000,
+   "mimeType": "application/epub+zip",
+   "path": "Books/Mistborn/01 - The Final Empire - Brandon Sanderson.epub"
+  },
+  {
+   "id": "demo2",
+   "name": "01 - The Final Empire - Brandon Sanderson.m4b",
+   "size": 590000000,
+   "mimeType": "audio/mp4",
+   "path": "Audiobooks/Mistborn/01 - The Final Empire/01 - The Final Empire - Brandon Sanderson.m4b"
+  },
+  {
+   "id": "demo3",
+   "name": "Spawn Origins Collection v01.cbr",
+   "size": 287000000,
+   "mimeType": "application/x-cbr",
+   "path": "Comics/Spawn Origins Collection/Spawn Origins Collection v01.cbr"
+  },
+  {
+   "id": "demo4",
+   "name": "Vaesen - Nordic Horror Roleplaying.pdf",
+   "size": 27000000,
+   "mimeType": "application/pdf",
+   "path": "TTRPG Source Books/Vaesen/Vaesen - Nordic Horror Roleplaying.pdf"
+  }
+ ]
+}

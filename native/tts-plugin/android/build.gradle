@@ -1,0 +1,45 @@
+// ShelfSortTts local Capacitor plugin module.
+// Copied into the generated android/ project as :shelfsort-tts by
+// native/tts-plugin/install.mjs (android/ is generated in CI, not
+// stored in this repo). See native/tts-plugin/README.md + TTS.md.
+// Legacy apply (not the plugins DSL): install.mjs injects the Kotlin
+// plugin via the root buildscript classpath, which legacy apply
+// resolves directly.
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace 'com.shelfsort.tts'
+    compileSdk rootProject.ext.has('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 35
+
+    defaultConfig {
+        minSdk rootProject.ext.has('minSdkVersion') ? rootProject.ext.minSdkVersion : 24
+        targetSdk rootProject.ext.has('targetSdkVersion') ? rootProject.ext.targetSdkVersion : 35
+        // sherpa-onnx ships arm64-v8a (and other ABIs); ShelfSort targets
+        // Casey's phone. The app module also sets abiFilters via
+        // install.mjs so other plugins' x86 libs don't bloat the APK.
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+dependencies {
+    implementation project(':capacitor-android')
+    // sherpa-onnx Android AAR (k2-fsa). NOT in git: install.mjs
+    // --fetch-sherpa downloads it from the sherpa-onnx GitHub release
+    // into libs/ at CI time. Contains com.k2fsa.sherpa.onnx classes
+    // (OfflineTts etc.) + jniLibs (libsherpa-onnx-jni, onnxruntime).
+    implementation files('libs/sherpa-onnx.aar')
+    // Pure-Java tar + bzip2 for voice bundle extraction (Android has
+    // no bzip2 decoder). ~1MB.
+    implementation 'org.apache.commons:commons-compress:1.26.2'
+}
