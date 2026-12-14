@@ -142,7 +142,10 @@ info(`copied plugin module -> ${moduleDir}`)
 // 6. sherpa-onnx AAR.
 const aarPath = join(moduleDir, 'libs', 'sherpa-onnx.aar')
 async function fetchSherpaAar() {
+  // Direct pinned asset URL: the unauthenticated GitHub API listing
+  // rate-limits (403) on shared CI runners, so don't query it.
   let url = process.env.SHERPA_AAR_URL
+    || 'https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-static-link-onnxruntime-1.13.8.aar'
   if (!url) {
     info('querying k2-fsa/sherpa-onnx latest release for an Android AAR asset…')
     const res = await fetch('https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v1.13.8', {
