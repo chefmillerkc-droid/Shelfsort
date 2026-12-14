@@ -319,13 +319,47 @@ test('download guard: only increasing bytes reset the stall timer', () => {
   assert.equal(g.check(80_000), null)
 })
 
-test('download guard: extract progress credited, extract stall errors', () => {
+test('download guard: extract progress credited, extract stall errors at 120s', () => {
   const g = createVoiceDownloadGuard({ startedAt: 0 })
   g.note({ phase: 'download', receivedBytes: 100, totalBytes: 100 }, 1_000)
   g.note({ phase: 'extract', receivedBytes: 0 }, 2_000)
   g.note({ phase: 'extract', receivedBytes: 500 }, 25_000)
-  assert.equal(g.check(54_999), null)
-  assert.match(g.check(55_001).message, /extracting/)
+  // Extract gets its own 120s stall window, not download's 30s:
+  // bzip2-decompressing the single ~60MB Piper .onnx false-fired
+  // the 30s guard on device (2026-12-14).
+  assert.equal(g.check(55_001), null)
+  assert.equal(g.check(144_999), null)
+  assert.match(
+    g.check(145_001).message,
+    /stalled while extracting — no progress for 120 seconds.*phase=extract, 500 bytes/,
+  )
+  // Fresh extracted bytes clear the stall; same count does not.
+  g.note({ phase: 'extract', receivedBytes: 500 }, 146_000)
+  assert.match(g.check(146_001).message, /extracting/)
+  g.note({ phase: 'extract', receivedBytes: 900 }, 146_500)
+  assert.equal(g.check(266_499), null)
+})
+
+test('native extract: per-chunk progress, cancel in loop, copies identical', () => {
+  const canonical = readFileSync(new URL(
+    '../native/tts-plugin/android/src/main/java/com/shelfsort/tts/VoiceInstaller.kt',
+    import.meta.url,
+  ), 'utf8')
+  const synced = readFileSync(new URL(
+    '../android/shelfsort-tts/src/main/java/com/shelfsort/tts/VoiceInstaller.kt',
+    import.meta.url,
+  ), 'utf8')
+  assert.equal(synced, canonical)
+  // Bytes counted as written inside the read loop, reported
+  // throttled from inside it — never credited per finished file
+  // (the ~60MB .onnx emitted nothing for >30s that way).
+  assert.ok(canonical.includes('extracted += read'))
+  assert.ok(!canonical.includes('extracted += entry.size'))
+  const loop = canonical.slice(canonical.indexOf('val read = tar.read(buf)'))
+  assert.ok(loop.indexOf('onProgress("extract", extracted, 0)') <
+    loop.indexOf('entry = tar.nextEntry'))
+  // Cancel during extract: checked every chunk in the read loop.
+  assert.ok(/while \(true\) \{\s*\/\/ Cancel lands mid-extract[\s\S]*?checkCancelled\(voiceId\)\s*val read = tar\.read/.test(canonical))
 })
 
 

@@ -473,13 +473,19 @@ export function formatDownloadProgress(e) {
  *    extend it (native streaming emits download progress once
  *    headers/bytes arrive, so connecting is a real connect again).
  *  - download:   30s since receivedBytes last increased
- *  - extract:    30s since extracted bytes last increased
+ *  - extract:    120s since extracted bytes last increased.
+ *    Separate, longer deadline: native now reports extract progress
+ *    per chunk (~5/sec), but bzip2-decompressing the single ~60MB
+ *    Piper .onnx is slow CPU work on device and a 30s window
+ *    false-fired mid-extract (2026-12-14) — 120s is a backstop for
+ *    a truly wedged extract, not a pace expectation.
  * check(now) returns an Error to reject with, or null.
  */
 export function createVoiceDownloadGuard({
   startedAt = Date.now(),
   connectingMs = 30_000,
   stallMs = 30_000,
+  extractStallMs = 120_000,
 } = {}) {
   let phase = 'connecting'
   let lastReceived = 0
@@ -538,9 +544,11 @@ export function createVoiceDownloadGuard({
           detail() + '. Check your connection and tap Download to retry.',
         )
       }
-      if (phase === 'extract' && lastExtractAt !== null && now - lastExtractAt > stallMs) {
+      if (phase === 'extract' && lastExtractAt !== null && now - lastExtractAt > extractStallMs) {
         return new Error(
-          'Voice install stalled while extracting' + detail() + '. Tap Download to retry.',
+          `Voice install stalled while extracting — no progress for ` +
+          `${Math.round(extractStallMs / 1000)} seconds` +
+          detail() + '. Tap Download to retry.',
         )
       }
       return null
@@ -591,7 +599,8 @@ const activeDownloads = new Map()
  * to disk, progress events receivedBytes/totalBytes, then extract).
  * onProgress({voiceId, receivedBytes, totalBytes, fraction, phase})
  * phase: 'connecting' | 'download' | 'extract' | 'done'. Guard:
- * 30s connecting deadline, 30s stall since receivedBytes increased.
+ * 30s connecting deadline, 30s download stall since receivedBytes
+ * increased, 120s extract stall since extracted bytes increased.
  * Rejects TtsUnavailableError on web — no browser voice store, no
  * Google fallback, no silent fallback to CapacitorHttp whole-body
  * (64MB base64 bridge transfer never completed, 2026-12-14) or

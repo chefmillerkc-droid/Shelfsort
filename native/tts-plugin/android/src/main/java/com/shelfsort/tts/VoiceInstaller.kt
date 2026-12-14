@@ -31,7 +31,8 @@ import java.util.concurrent.CancellationException
  * (vits-piper-<voice>/) is stripped.
  *
  * Progress phases: "connecting", "download" (received/total bytes,
- * throttled ~5/sec), "extract" (received = extracted bytes).
+ * throttled ~5/sec), "extract" (received = extracted bytes,
+ * throttled ~5/sec, counted per chunk as written — see extract()).
  */
 object VoiceInstaller {
 
@@ -266,17 +267,28 @@ object VoiceInstaller {
                         FileOutputStream(outFile).use { out ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
+                                // Cancel lands mid-extract too: checked
+                                // every chunk, not just per entry.
                                 checkCancelled(voiceId)
                                 val read = tar.read(buf)
                                 if (read < 0) break
                                 out.write(buf, 0, read)
+                                // Count + report per chunk, NOT per
+                                // finished file: the Piper tarball is
+                                // one ~60MB .onnx and bzip2-decompressing
+                                // it takes >30s, so crediting
+                                // entry.size only after the whole file
+                                // emitted zero progress and tripped the
+                                // JS extract-stall guard on device
+                                // (2026-12-14). Throttled ~5/sec like
+                                // download.
+                                extracted += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastReport >= 200) {
+                                    lastReport = now
+                                    onProgress("extract", extracted, 0)
+                                }
                             }
-                        }
-                        extracted += entry.size
-                        val now = System.currentTimeMillis()
-                        if (now - lastReport >= 200) {
-                            lastReport = now
-                            onProgress("extract", extracted, 0)
                         }
                     }
                 }

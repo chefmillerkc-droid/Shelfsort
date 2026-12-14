@@ -77,12 +77,16 @@ arraybuffer/base64 bridge transfer never completed in 120s
    `filesDir/tts-voices/.tmp-<voiceId>.tar.bz2`, emitting
    connecting/download progress (receivedBytes/totalBytes, ~5/sec),
    then extracts with Apache Commons Compress into a staging dir,
+   emitting extract progress per chunk written (~5/sec — per-file
+   credit starved the guard on the single ~60MB `.onnx`, whose
+   bzip2 decompress takes >30s; device stall 2026-12-14),
    validates (`.onnx`+`tokens.txt`+`espeak-ng-data/`), renames into
    place, and always deletes the tarball. Zip-slip rejected.
-3. JS guard: 30s connecting deadline, 30s stall since receivedBytes
-   last increased (download and extract); stall errors append the
-   last phase/byte count. Cancel rejects the UI immediately and
-   calls native `cancelInstallVoice`.
+   Cancel is checked every extract chunk, not just per entry.
+3. JS guard: 30s connecting deadline, 30s download stall and 120s
+   extract stall since receivedBytes last increased; stall errors
+   append the last phase/byte count. Cancel rejects the UI
+   immediately and calls native `cancelInstallVoice`.
 4. Native errors surface verbatim as `<exception class>: <message>`.
    No silent fallback to CapacitorHttp whole-body or WebView fetch.
 
