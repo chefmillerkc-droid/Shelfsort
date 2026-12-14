@@ -49,12 +49,10 @@ jobs:
       - name: Fix playlist plugin Kotlin version
         run: |
           printf '\next {\n    kotlin_version = "2.4.20"\n}\n' >> android/build.gradle
-          sed -i 's/rootProject\.ext\.kotlin_version/kotlin_version/' node_modules/capacitor-plugin-playlist/android/build.gradle
+          sed -i "s/org.jetbrains.kotlin:kotlin-gradle-plugin:[0-9.]*/org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.20/" android/build.gradle
 
-      - name: Bump AGP and compileSdk to 36
+      - name: Ensure Android 36 platform
         run: |
-          sed -i "s/com.android.tools.build:gradle:[0-9.]*/com.android.tools.build:gradle:8.9.1/" android/build.gradle
-          sed -i 's/compileSdkVersion *= *[0-9]*/compileSdkVersion = 36/' android/variables.gradle
           if [ -n "$ANDROID_HOME" ]; then yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" || true; fi
 
       - name: Fix Kotlin duplicate classes
@@ -100,7 +98,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -108,3 +106,4 @@ jobs:
           name: shelfsort-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+          
