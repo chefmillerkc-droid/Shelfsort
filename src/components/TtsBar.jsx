@@ -31,9 +31,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   TTS_UNAVAILABLE_MESSAGE,
   clampPitch,
+  cancelVoiceDownload,
   clampSpeed,
   deleteVoice,
   downloadVoice,
+  formatDownloadProgress,
   getBookTtsPrefs,
   getTtsEngine,
   getVoice,
@@ -67,7 +69,7 @@ export default function TtsBar({
   const [pitch, setPitch] = useState(pitchProp ?? prefsRef.current.pitch)
   const [available, setAvailable] = useState(null) // null = checking
   const [installed, setInstalled] = useState(() => new Set())
-  const [downloading, setDownloading] = useState({}) // voiceId -> fraction
+  const [downloading, setDownloading] = useState({}) // voiceId -> progress event
   const [sheetOpen, setSheetOpen] = useState(false)
   const [playState, setPlayState] = useState('idle') // idle|speaking|paused
   const [error, setError] = useState(null)
@@ -122,12 +124,10 @@ export default function TtsBar({
 
   const handleDownload = async (id) => {
     setError(null)
-    setDownloading((d) => ({ ...d, [id]: 0 }))
+    setDownloading((d) => ({ ...d, [id]: { phase: 'connecting' } }))
     try {
       await downloadVoice(id, (e) => {
-        if (typeof e.fraction === 'number') {
-          setDownloading((d) => ({ ...d, [id]: e.fraction }))
-        }
+        setDownloading((d) => ({ ...d, [id]: e }))
       })
       await refreshInstalled()
     } catch (err) {
@@ -275,6 +275,7 @@ export default function TtsBar({
             {available === false && (
               <div className="ss-tts-unavailable">{TTS_UNAVAILABLE_MESSAGE}</div>
             )}
+            {error && <div className="ss-tts-error" role="alert">{error}</div>}
             <ul className="ss-tts-voice-list">
               {listVoices().map((v) => {
                 const isInstalled = installed.has(v.id)
@@ -298,7 +299,15 @@ export default function TtsBar({
                     </button>
                     <span className="ss-tts-voice-actions">
                       {progress !== undefined ? (
-                        <span className="ss-tts-progress">{Math.round(progress * 100)}%</span>
+                        <>
+                          <span className="ss-tts-progress">{formatDownloadProgress(progress)}</span>
+                          <button
+                            type="button" className="ss-tts-chip ss-danger"
+                            onClick={() => cancelVoiceDownload(v.id).catch(() => {})}
+                          >
+                            Cancel
+                          </button>
+                        </>
                       ) : isInstalled ? (
                         <>
                           <button
@@ -331,7 +340,7 @@ export default function TtsBar({
             </ul>
             <div className="ss-tts-note">
               Voices download once and then work fully offline. They live outside the
-              1.5 GB book cache, so book downloads never evict them.
+              book storage, so clearing downloads never removes them.
             </div>
           </div>
         </div>

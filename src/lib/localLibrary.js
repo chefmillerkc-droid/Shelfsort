@@ -3,8 +3,8 @@
 // opened once and vanished on close).
 //
 // Storage split, reusing existing systems only:
-//   bytes    -> the 1.5GB cache (cache.js), PINNED, so LRU eviction
-//               can never silently delete an explicitly imported book.
+//   bytes    -> the cache (cache.js, no size cap), PINNED, so
+//               "Clear unpinned" can never delete an imported book.
 //               Native = Capacitor Filesystem Data dir; web = IndexedDB.
 //   metadata -> localStorage JSON (small: title/author/format/size/
 //               dates/coverId). Cover bytes also live in the cache as
@@ -99,8 +99,23 @@ export function removeLocalItem(items, id) {
   return items.filter((i) => i.id !== id)
 }
 
+// Whole-file metadata parsers (epub/comic/pdf take an ArrayBuffer)
+// are only run up to this size. Above it, import skips embedded
+// metadata/cover and uses the filename title — a 2GB comic must not
+// be copied into heap just to read its first page (2026-12-14 crash
+// audit). Audio is exempt: readAudioMetadata seeks box headers and
+// slices, never loading the file.
+export const METADATA_WHOLE_FILE_LIMIT = 50 * 1024 * 1024
+export function metadataStrategy(format, size) {
+  if (format === 'm4b' || format === 'm4a' || format === 'mp3') return 'audio-slice'
+  return (size || 0) <= METADATA_WHOLE_FILE_LIMIT ? 'whole' : 'skip'
+}
+
 export function dataUrlToBlob(dataUrl) {
-  const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl || '')
+  // Covers are capped at 8MB upstream; refuse anything wildly larger
+  // instead of atob-ing a poster scan into heap.
+  if (!dataUrl || dataUrl.length > 12 * 1024 * 1024) return null
+  const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl)
   if (!m) return null
   const [, mime = 'application/octet-stream', b64, data] = m
   if (!b64) return new Blob([decodeURIComponent(data)], { type: mime })
@@ -115,9 +130,17 @@ export function dataUrlToBlob(dataUrl) {
 // Falls back to the original up to 2MB, else no cover (placeholder).
 export async function shrinkCoverBlob(blob, maxBytes = 2 * 1024 * 1024) {
   if (!blob) return null
+  if (blob.size > 8 * 1024 * 1024) return null // poster scan, not a cover
+  let bmp = null
   try {
     if (typeof createImageBitmap !== 'undefined' && typeof document !== 'undefined') {
-      const bmp = await createImageBitmap(blob)
+      // Decode already-downscaled when the platform supports it, so a
+      // 4000x4000 embedded cover never becomes a ~64MB bitmap.
+      try {
+        bmp = await createImageBitmap(blob, { resizeWidth: 512, resizeQuality: 'medium' })
+      } catch {
+        bmp = await createImageBitmap(blob)
+      }
       const scale = Math.min(1, 512 / Math.max(bmp.width, bmp.height))
       if (scale < 1) {
         const canvas = document.createElement('canvas')
@@ -129,6 +152,7 @@ export async function shrinkCoverBlob(blob, maxBytes = 2 * 1024 * 1024) {
       }
     }
   } catch { /* fall through to size check */ }
+  finally { bmp?.close?.() }
   return blob.size <= maxBytes ? blob : null
 }
 
@@ -137,42 +161,39 @@ export async function shrinkCoverBlob(blob, maxBytes = 2 * 1024 * 1024) {
 // Returns { title, author, series, coverBlob }.
 export async function extractLocalMetadata(file, format) {
   const empty = { title: '', author: '', series: '', coverBlob: null }
+  const strategy = metadataStrategy(format, file.size)
+  if (strategy === 'skip') return empty // filename title; bytes still import
+  let meta
   try {
-    if (format === 'm4b' || format === 'm4a' || format === 'mp3') {
+    if (strategy === 'audio-slice') {
       const { readAudioMetadata } = await import('./playerEngine.js')
-      const meta = await readAudioMetadata(file, file.name)
-      return {
-        title: meta.title || '', author: meta.author || '', series: '',
-        coverBlob: await shrinkCoverBlob(meta.coverBlob),
-      }
+      const m = await readAudioMetadata(file, file.name)
+      meta = { title: m.title || '', author: m.author || '', series: '', coverBlob: m.coverBlob }
+    } else {
+      // Whole-file parsers, bounded by METADATA_WHOLE_FILE_LIMIT.
+      // The buffer is released as soon as this block exits.
+      const buf = await file.arrayBuffer()
+      if (format === 'epub') {
+        const { parseEpub } = await import('./epub.js')
+        const m = await parseEpub(buf, file.name)
+        meta = { title: m.titleFromFilename ? '' : m.title, author: m.author || '',
+          series: m.series || '', coverBlob: dataUrlToBlob(m.coverDataUrl) }
+      } else if (format === 'cbz' || format === 'cbr') {
+        const { parseComic } = await import('./comic.js')
+        const m = await parseComic(buf, file.name)
+        meta = { title: m.titleFromFilename ? '' : m.title, author: m.author || '',
+          series: m.series || '', coverBlob: dataUrlToBlob(m.coverDataUrl) }
+      } else if (format === 'pdf') {
+        const { parsePdf } = await import('./pdf.js')
+        const m = await parsePdf(buf, file.name)
+        meta = { title: m.titleFromFilename ? '' : m.title, author: m.author || '',
+          series: '', coverBlob: dataUrlToBlob(m.coverDataUrl) }
+      } else return empty
     }
-    if (format === 'epub') {
-      const { parseEpub } = await import('./epub.js')
-      const meta = await parseEpub(await file.arrayBuffer(), file.name)
-      return {
-        title: meta.titleFromFilename ? '' : meta.title,
-        author: meta.author || '', series: meta.series || '',
-        coverBlob: await shrinkCoverBlob(dataUrlToBlob(meta.coverDataUrl)),
-      }
-    }
-    if (format === 'cbz' || format === 'cbr') {
-      const { parseComic } = await import('./comic.js')
-      const meta = await parseComic(await file.arrayBuffer(), file.name)
-      return {
-        title: meta.titleFromFilename ? '' : meta.title,
-        author: meta.author || '', series: meta.series || '',
-        coverBlob: await shrinkCoverBlob(dataUrlToBlob(meta.coverDataUrl)),
-      }
-    }
-    if (format === 'pdf') {
-      const { parsePdf } = await import('./pdf.js')
-      const meta = await parsePdf(await file.arrayBuffer(), file.name)
-      return {
-        title: meta.titleFromFilename ? '' : meta.title,
-        author: meta.author || '', series: '',
-        coverBlob: await shrinkCoverBlob(dataUrlToBlob(meta.coverDataUrl)),
-      }
-    }
-  } catch { /* metadata is best-effort */ }
-  return empty
+  } catch { return empty /* metadata is best-effort; import proceeds */ }
+  // Cover shrink is isolated: its failure costs the cover, never
+  // the title/author, and never the import.
+  try { meta.coverBlob = await shrinkCoverBlob(meta.coverBlob) }
+  catch { meta.coverBlob = null }
+  return meta
 }

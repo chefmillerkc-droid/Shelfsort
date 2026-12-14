@@ -18,7 +18,7 @@ folder structure is the organization.
   recursive index of shelf folders, positions file read/write (appDataFolder
   or Drive file; drive.readonly cannot write -> positions Drive-sync needs
   drive.file scope for its own file; document).
-- src/lib/cache.js — 1.5GB hard cap. IndexedDB (web) / Capacitor Filesystem
+- src/lib/cache.js — no size cap. IndexedDB (web) / Capacitor Filesystem
   Data dir (native) behind one API: ensure(item, fetchFn, onProgress),
   getBlob/getUri, pin/unpin, usage(), evict LRU unpinned. Never exceed cap:
   evict before write; item > cap -> stream/error, never store partial as ok.

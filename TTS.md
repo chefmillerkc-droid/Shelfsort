@@ -49,7 +49,7 @@ first Listen use prompts a one-time download instead. If he later
 wants a built-in default, bundle Amy-medium into assets and teach
 `VoiceInstaller` an asset source — documented here, not built.
 
-### Voice store vs the 1.5 GB cache — recommendation: separate
+### Voice store vs the book cache — recommendation: separate
 
 Voices live in `filesDir/tts-voices/<voiceId>/`, **outside**
 `lib/cache.js`. Rationale: a voice is user-installed capability, not

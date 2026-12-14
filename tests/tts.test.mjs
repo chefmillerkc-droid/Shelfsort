@@ -14,6 +14,7 @@ import {
   clampSpeed,
   createTtsEngine,
   downloadVoice,
+  formatDownloadProgress,
   getBookTtsPrefs,
   getBookVoice,
   getTtsSettings,
@@ -275,4 +276,15 @@ test('web/node: speaking and downloading reject as unavailable, no fallback', as
     (err) => err instanceof TtsUnavailableError,
   )
   await assert.rejects(() => downloadVoice('nope'), /Unknown voice/)
+})
+
+
+test('download progress label: phases and MB', () => {
+  assert.equal(formatDownloadProgress({ phase: 'connecting' }), 'Connecting…')
+  assert.equal(formatDownloadProgress({ phase: 'extract' }), 'Extracting…')
+  assert.equal(
+    formatDownloadProgress({ phase: 'download', receivedBytes: 33554432, totalBytes: 67108864 }),
+    '50% · 32.0 MB / 64.0 MB',
+  )
+  assert.equal(formatDownloadProgress({ phase: 'download', receivedBytes: 0, totalBytes: 0 }), 'Downloading…')
 })

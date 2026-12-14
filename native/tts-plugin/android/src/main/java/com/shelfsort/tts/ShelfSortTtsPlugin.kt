@@ -211,7 +211,11 @@ class ShelfSortTtsPlugin : Plugin() {
                     data.put("totalBytes", total)
                     data.put(
                         "fraction",
-                        if (total > 0) received.toDouble() / total.toDouble() else 0.0,
+                        // -1 = indeterminate (connecting/extracting):
+                        // JS shows the phase label instead of a fake 0%.
+                        if (phase == "download" && total > 0) {
+                            received.toDouble() / total.toDouble()
+                        } else -1.0,
                     )
                     notifyListeners("downloadProgress", data)
                 }
@@ -220,9 +224,23 @@ class ShelfSortTtsPlugin : Plugin() {
                 ret.put("sizeBytes", size)
                 call.resolve(ret)
             } catch (e: Exception) {
-                call.reject(e.message ?: "Voice download failed", e)
+                call.reject(
+                    e.message ?: "Voice download failed (${e.javaClass.simpleName})",
+                    e,
+                )
             }
         }
+    }
+
+    @PluginMethod
+    fun cancelInstallVoice(call: PluginCall) {
+        val voiceId = call.getString("voiceId")
+        if (voiceId.isNullOrEmpty()) {
+            call.reject("cancelInstallVoice needs voiceId")
+            return
+        }
+        VoiceInstaller.cancel(voiceId)
+        call.resolve()
     }
 
     @PluginMethod

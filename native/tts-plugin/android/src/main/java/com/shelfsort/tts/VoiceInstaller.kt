@@ -6,8 +6,10 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.CancellationException
 
 /**
  * Downloads a sherpa-onnx Piper voice tarball (.tar.bz2, ~64MB) and
@@ -24,13 +26,34 @@ import java.net.URL
  * that listInstalled would report. Tar entries are path-checked
  * against zip-slip. The tarball's single top-level folder
  * (vits-piper-<voice>/) is stripped.
+ *
+ * Progress phases: "connecting" (before/within redirects, no bytes
+ * yet), "download" (received/total known), "extract" (received =
+ * extracted bytes, total unknown = 0). Casey hit a silent 0% on 5G
+ * (2026-12-14): connecting now reports immediately, a stalled socket
+ * times out in 30s instead of hanging, a transient failure retries
+ * once, and cancelInstall() aborts promptly.
  */
 object VoiceInstaller {
+
+    @Volatile private var cancelVoiceId: String? = null
+    @Volatile private var activeConnection: HttpURLConnection? = null
+
+    /** Abort an in-flight install for [voiceId] (no-op if none). */
+    fun cancel(voiceId: String) {
+        cancelVoiceId = voiceId
+        try { activeConnection?.disconnect() } catch (_: Exception) { }
+    }
+
+    private fun checkCancelled(voiceId: String) {
+        if (cancelVoiceId == voiceId) throw CancellationException("Download cancelled")
+    }
 
     /**
      * @return total installed size in bytes
      * @param onProgress (phase, receivedBytes, totalBytes); phase is
-     *        "download" then "extract". Throttled to ~5/sec.
+     *        "connecting", then "download", then "extract".
+     *        Throttled to ~5/sec during transfer.
      */
     fun install(
         url: String,
@@ -38,15 +61,16 @@ object VoiceInstaller {
         voiceId: String,
         onProgress: (phase: String, received: Long, total: Long) -> Unit,
     ): Long {
+        if (cancelVoiceId == voiceId) cancelVoiceId = null
         voiceRoot.mkdirs()
         val tarball = File(voiceRoot, ".tmp-$voiceId.tar.bz2")
         val staging = File(voiceRoot, ".staging-$voiceId")
         val dest = File(voiceRoot, voiceId)
         try {
-            download(url, tarball, onProgress)
+            downloadWithRetry(url, tarball, voiceId, onProgress)
             staging.deleteRecursively()
             staging.mkdirs()
-            extract(tarball, staging, onProgress)
+            extract(tarball, staging, voiceId, onProgress)
             validate(staging, voiceId)
             dest.deleteRecursively()
             check(staging.renameTo(dest)) { "Could not move voice $voiceId into place" }
@@ -54,63 +78,115 @@ object VoiceInstaller {
         } finally {
             tarball.delete()
             staging.deleteRecursively()
+            if (cancelVoiceId == voiceId) cancelVoiceId = null
+            activeConnection = null
         }
+    }
+
+    private fun downloadWithRetry(
+        url: String,
+        dest: File,
+        voiceId: String,
+        onProgress: (String, Long, Long) -> Unit,
+    ) {
+        var lastError: IOException? = null
+        for (attempt in 1..2) {
+            try {
+                download(url, dest, voiceId, onProgress)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                // Transient network failure (5G handoff, stall timeout):
+                // one clean retry from scratch, then surface the error.
+                lastError = e
+                dest.delete()
+                checkCancelled(voiceId)
+                if (attempt == 1) onProgress("connecting", 0, 0)
+            }
+        }
+        throw IOException(
+            "Voice download failed after retry: ${lastError?.message ?: "network error"}",
+            lastError,
+        )
     }
 
     private fun download(
         url: String,
         dest: File,
+        voiceId: String,
         onProgress: (String, Long, Long) -> Unit,
     ) {
+        onProgress("connecting", 0, 0)
         var current = url
         var redirects = 0
         while (true) {
+            checkCancelled(voiceId)
             val conn = URL(current).openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = 30_000
-            conn.readTimeout = 60_000
-            conn.setRequestProperty("User-Agent", "ShelfSort-TTS")
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val location = conn.getHeaderField("Location")
-                    ?: throw IllegalStateException("Redirect without Location from $current")
-                conn.disconnect()
-                check(++redirects <= 5) { "Too many redirects downloading voice" }
-                current = URL(URL(current), location).toString()
-                continue
-            }
-            check(code == HttpURLConnection.HTTP_OK) {
-                "Voice download failed: HTTP $code from $current"
-            }
-            val total = conn.contentLengthLong
-            var received = 0L
-            var lastReport = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(dest).use { out ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                        received += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastReport >= 200) {
-                            lastReport = now
-                            onProgress("download", received, total)
+            activeConnection = conn
+            try {
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 20_000
+                // Stall timeout: 30s without a byte aborts (and retries
+                // once) instead of sitting at 0% forever on bad 5G.
+                conn.readTimeout = 30_000
+                conn.setRequestProperty("User-Agent", "ShelfSort-TTS")
+                conn.setRequestProperty("Accept-Encoding", "identity")
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")
+                        ?: throw IllegalStateException("Redirect without Location from $current")
+                    check(++redirects <= 5) { "Too many redirects downloading voice" }
+                    current = URL(URL(current), location).toString()
+                    onProgress("connecting", 0, 0)
+                    continue
+                }
+                check(code == HttpURLConnection.HTTP_OK) {
+                    "Voice download failed: HTTP $code from $current"
+                }
+                val total = conn.contentLengthLong
+                var received = 0L
+                var lastReport = 0L
+                onProgress("download", 0, total)
+                conn.inputStream.use { input ->
+                    FileOutputStream(dest).use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            checkCancelled(voiceId)
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            received += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReport >= 200) {
+                                lastReport = now
+                                onProgress("download", received, total)
+                            }
                         }
                     }
                 }
+                checkCancelled(voiceId)
+                if (total > 0 && received != total) {
+                    throw IOException(
+                        "Voice download incomplete: $received of $total bytes",
+                    )
+                }
+                onProgress("download", received, if (total > 0) total else received)
+                return
+            } finally {
+                try { conn.disconnect() } catch (_: Exception) { }
+                if (activeConnection === conn) activeConnection = null
             }
-            onProgress("download", received, if (total > 0) total else received)
-            return
         }
     }
 
     private fun extract(
         tarball: File,
         staging: File,
+        voiceId: String,
         onProgress: (String, Long, Long) -> Unit,
     ) {
+        onProgress("extract", 0, 0)
         val stagingCanonical = staging.canonicalPath
         var extracted = 0L
         var lastReport = 0L
@@ -119,6 +195,7 @@ object VoiceInstaller {
         ).use { tar ->
             var entry = tar.nextEntry
             while (entry != null) {
+                checkCancelled(voiceId)
                 // Strip the tarball's top-level folder
                 // (vits-piper-en_US-amy-medium/... -> ...).
                 val name = entry.name.trimStart('/')

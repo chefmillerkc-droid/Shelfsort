@@ -17,7 +17,7 @@ import {
 
 const POS_KEY = 'shelfsort-positions-v1'
 const loadPositions = () => { try { return JSON.parse(localStorage.getItem(POS_KEY) || '{}') } catch { return {} } }
-const fmtSize = (n) => !n ? '' : n > 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n > 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`
+const fmtSize = (n) => !n ? '0 B' : n > 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n > 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`
 const hue = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h }
 
 function Icon({ d, size = 24 }) {
@@ -39,8 +39,8 @@ const I = {
 // Catalog ("Book Covers" folder) cover resolution: items carry a
 // coverId, resolved lazily — only when a card scrolls into view,
 // max 4 downloads at once, object URLs cached for the session.
-// Covers go through the same 1.5GB cache as books (evictable,
-// unpinned), so re-opening the app reuses them without re-download.
+// Covers go through the same cache as books, so re-opening the app
+// reuses them without re-download.
 const coverUrlCache = new Map() // coverId -> object URL
 const coverPending = new Map() // coverId -> Promise<object URL|null>
 let coverActive = 0
@@ -232,7 +232,8 @@ export default function App() {
           isLocal
             ? async () => { throw new Error('This local file is no longer in app storage — import it again from Settings.') }
             : drive.driveFetchFn,
-          ({ loaded, total }) => setBusy(`Downloading ${item.title}… ${total ? Math.round(loaded / total * 100) + '%' : fmtSize(loaded)}`))
+          ({ loaded, total, phase }) => setBusy(
+            `${phase === 'saving' ? 'Saving' : 'Downloading'} ${item.title}… ${total ? Math.round(loaded / total * 100) + '%' : fmtSize(loaded)}`))
         blob = entry?.blob || (entry instanceof Blob ? entry : null) || await cache.getCachedBlob(item.id)
         if (!blob) throw new Error(`Could not load ${item.title} from storage.`)
         await refreshCache()
@@ -265,6 +266,9 @@ export default function App() {
     let current = localItems
     const imported = []
     for (const file of files) {
+      // One file at a time, with a yield between, so the WebView can
+      // reclaim the previous file's buffers before the next import.
+      await new Promise((r) => setTimeout(r, 0))
       const format = formatForFile(file.name)
       if (!format) { setErr(`Unsupported file: ${file.name}`); continue }
       let storedBook = false
@@ -272,11 +276,13 @@ export default function App() {
       let item = null
       try {
         setBusy(`Importing ${file.name} (${fmtSize(file.size)}) — reading metadata…`)
-        const meta = await extractLocalMetadata(file, format)
+        let meta = await extractLocalMetadata(file, format)
         item = makeLocalItem(file, { ...meta, hasCover: Boolean(meta.coverBlob) })
         const wasPresent = current.some((i) => i.id === item.id)
-        setBusy(`Importing ${file.name} (${fmtSize(file.size)}) — saving to your Local shelf…`)
-        await cache.storeCached(item, file, { pinned: true })
+        setBusy(`Importing ${file.name} (${fmtSize(file.size)}) — saving to your Local shelf… 0%`)
+        await cache.storeCached(item, file, { pinned: true,
+          onProgress: ({ loaded, total }) => setBusy(
+            `Importing ${file.name} — saving to your Local shelf… ${total ? Math.round(loaded / total * 100) : 100}%`) })
         storedBook = true
         if (meta.coverBlob) {
           try {
@@ -286,10 +292,14 @@ export default function App() {
             storedCover = true
           } catch { item = { ...item, coverId: null } } // cover is optional
         }
+        meta = null // release cover/metadata refs before next file
         const { items: next, replaced } = upsertLocalItem(current, item)
         saveLocalItems(next) // throws -> rollback below
         current = next
-        imported.push({ item: next.find((i) => i.id === item.id), file, replaced: replaced || wasPresent })
+        // Keep the File ref only for a single import (opened next);
+        // multi-imports shouldn't retain every file until the end.
+        imported.push({ item: next.find((i) => i.id === item.id),
+          file: files.length === 1 ? file : null, replaced: replaced || wasPresent })
       } catch (e) {
         if (item && storedCover) await cache.removeCached(localCoverId(item.id)).catch(() => {})
         if (item && storedBook && !current.some((i) => i.id === item.id)) {
@@ -466,14 +476,18 @@ export default function App() {
             <div className="d">{mode === 'drive' ? 'Signed in — library mirrors your Drive folders.' : 'Not signed in. Browsing the demo catalog.'}</div></div>
             {mode !== 'drive' && <button className="btn" onClick={signIn}>Sign in</button>}
           </div>
-          <div className="setrow"><div style={{ flex: 1 }}><div>Cache</div>
-            <div className="d">{cacheUsage ? `${fmtSize(cacheUsage.bytes)} of ${fmtSize(cacheUsage.capBytes)} used · ${cachedIds.size} downloaded · ${pinnedIds.size} pinned` : 'Cache status unavailable.'}</div>
-            {cacheUsage && <div className="cachebar"><i style={{ width: `${Math.min(100, cacheUsage.bytes / cacheUsage.capBytes * 100)}%` }} /></div>}
-            <div className="d">Hard cap 1.5 GB. Oldest unpinned downloads are removed first; pinned items are never evicted.
-              {localItems.length ? ` Local shelf: ${localItems.length} imported, ${fmtSize(localItems.reduce((n, i) => n + (i.size || 0), 0))}, pinned.` : ''}</div></div>
+          <div className="setrow"><div style={{ flex: 1 }}><div>Storage</div>
+            <div className="d">{cacheUsage ? `${fmtSize(cacheUsage.bytes)} used · ${cachedIds.size} downloaded · ${pinnedIds.size} pinned` : 'Storage status unavailable.'}</div>
+            <div className="d">No limit — ShelfSort keeps everything until you delete it.
+              {localItems.length ? ` Local shelf: ${localItems.length} imported, ${fmtSize(localItems.reduce((n, i) => n + (i.size || 0), 0))}.` : ''}</div></div>
+            {cachedIds.size > pinnedIds.size && <button className="btn ghost" onClick={async () => {
+              const { count, bytes } = await cache.clearUnpinned()
+              setNotice(`Cleared ${count} unpinned download${count === 1 ? '' : 's'} and freed ${fmtSize(bytes)}.`)
+              await refreshCache()
+            }}>Clear unpinned</button>}
           </div>
           <div className="setrow"><div><div>Import local files</div>
-            <div className="d">EPUB, PDF, CBZ/CBR, M4B/M4A/MP3 from this device. Imports stay in your Local shelf, pinned inside the cache cap.</div></div>
+            <div className="d">EPUB, PDF, CBZ/CBR, M4B/M4A/MP3 from this device. Imports stay in your Local shelf.</div></div>
             <button className="btn ghost" onClick={() => fileRef.current?.click()}>Import</button>
             <input ref={fileRef} type="file" hidden multiple accept={LOCAL_ACCEPT}
               onChange={(e) => { importLocalFiles(e.target.files); e.target.value = '' }} />

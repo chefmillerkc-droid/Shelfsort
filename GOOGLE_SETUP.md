@@ -3,7 +3,7 @@
 ShelfSort reads your library straight from Google Drive: shelves mirror
 your Drive folders (`Books`, `Comics`, `Audiobooks`,
 `TTRPG Source Books`, `WOD`, `Book Covers`), metadata is indexed,
-books download on open into a 1.5GB cache. Until this setup is done the
+books download on open into the on-device cache (no size cap). Until this setup is done the
 app runs in demo mode on bundled metadata and cannot fetch book bytes.
 
 Auth shape, so the steps make sense:

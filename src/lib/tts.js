@@ -14,7 +14,7 @@
 // HttpURLConnection and extracts with Apache Commons Compress, writing
 // straight into the app-private voice store:
 //   filesDir/tts-voices/<voiceId>/{*.onnx,tokens.txt,espeak-ng-data/}
-// That store is SEPARATE from the 1.5GB book cache (lib/cache.js):
+// That store is SEPARATE from the book cache (lib/cache.js):
 // voices are user-installed, never LRU-evicted by book downloads, and
 // deleting a voice is an explicit user action. See TTS.md.
 //
@@ -447,23 +447,65 @@ export async function isVoiceInstalled(voiceId) {
  * phase: 'download' | 'extract' | 'done'. Rejects TtsUnavailableError
  * on web — there is no browser voice store and no Google fallback.
  */
+/** Human label for a downloadProgress event (pure; tested). */
+export function formatDownloadProgress(e) {
+  if (!e) return ''
+  const mb = (n) => `${(Number(n || 0) / 1048576).toFixed(1)} MB`
+  if (e.phase === 'connecting') return 'Connecting…'
+  if (e.phase === 'extract') return 'Extracting…'
+  if (e.phase === 'done') return 'Done'
+  if (e.totalBytes > 0) {
+    const pct = Math.min(100, Math.round((e.receivedBytes / e.totalBytes) * 100))
+    return `${pct}% · ${mb(e.receivedBytes)} / ${mb(e.totalBytes)}`
+  }
+  return e.receivedBytes ? `Downloading… ${mb(e.receivedBytes)}` : 'Downloading…'
+}
+
 export async function downloadVoice(voiceId, onProgress) {
   const voice = getVoice(voiceId)
   if (!voice) throw new Error(`Unknown voice: ${voiceId}`)
   const plugin = await getNativePlugin()
   let handle = null
-  if (onProgress) {
-    handle = await plugin.addListener('downloadProgress', (e) => {
-      if (e.voiceId === voiceId) onProgress(e)
-    })
-  }
+  let lastProgressAt = Date.now()
+  handle = await plugin.addListener('downloadProgress', (e) => {
+    if (e.voiceId === voiceId) {
+      lastProgressAt = Date.now()
+      onProgress?.(e)
+    }
+  })
+  // Watchdog: Casey sat at a silent 0% on 5G (2026-12-14). Native now
+  // reports connecting immediately and stall-times-out at 30s, but if
+  // no progress event arrives for 75s anyway, cancel and say so
+  // plainly instead of spinning forever.
+  let watchdog = null
+  const stalled = new Promise((_, reject) => {
+    watchdog = setInterval(() => {
+      if (Date.now() - lastProgressAt > 75_000) {
+        clearInterval(watchdog)
+        plugin.cancelInstallVoice?.({ voiceId }).catch(() => {})
+        reject(new Error(
+          'Voice download stalled — no data for over a minute. ' +
+          'Check your connection and tap Download to retry.',
+        ))
+      }
+    }, 5_000)
+  })
   try {
-    const res = await plugin.installVoice({ voiceId, url: voice.url })
+    const res = await Promise.race([
+      plugin.installVoice({ voiceId, url: voice.url }),
+      stalled,
+    ])
     onProgress?.({ voiceId, phase: 'done', fraction: 1, ...res })
     return res
   } finally {
+    if (watchdog) clearInterval(watchdog)
     await handle?.remove?.().catch(() => {})
   }
+}
+
+export async function cancelVoiceDownload(voiceId) {
+  const plugin = await getNativePlugin()
+  return plugin.cancelInstallVoice({ voiceId })
 }
 
 export async function deleteVoice(voiceId) {
