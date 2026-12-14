@@ -82,7 +82,7 @@ function preloadImages(html, timeoutMs = 900) {
   ])
 }
 
-export default function Reader({ item, blob, initialPosition, onPosition, onClose, readAlong, libraryItems }) {
+export default function Reader({ item, blob, initialPosition, onPosition, onClose, readAlong, libraryItems, onChaptersLoaded }) {
   const [status, setStatus] = useState('loading') // loading | ready | error
   const [error, setError] = useState('')
   const [meta, setMeta] = useState(null)
@@ -167,6 +167,9 @@ export default function Reader({ item, blob, initialPosition, onPosition, onClos
         }
         setMeta(parsedMeta)
         setChapters(parsedChapters)
+        // Combined read-along: App needs chapter titles to map
+        // audio chapters onto EPUB chapters.
+        onChaptersLoaded?.(parsedChapters.map((c) => ({ title: c.title })))
         setChapterIndex(Math.min(parsedChapters.length - 1, Math.max(0, ci || 0)))
         setStatus('ready')
       } catch (e) {

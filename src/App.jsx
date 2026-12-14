@@ -6,6 +6,7 @@ import Reader from './components/Reader.jsx'
 import ComicReader from './components/ComicReader.jsx'
 import PdfReader from './components/PdfReader.jsx'
 import Player from './components/Player.jsx'
+import ReadAlongBar from './components/ReadAlongBar.jsx'
 import { loadDemoCatalog, buildCatalog, buildShelfTree, searchItems, findReadAlongFor } from './lib/catalogDrive.js'
 import * as drive from './lib/drive.js'
 import * as cache from './lib/cache.js'
@@ -126,6 +127,8 @@ export default function App() {
   const [folder, setFolder] = useState(null) // {shelf, seriesPath[]}
   const [detail, setDetail] = useState(null)
   const [open, setOpen] = useState(null) // {item, blob, kind, pair, epubChapters}
+  const [readAlong, setReadAlong] = useState(null) // {item, blob, chapterIndex} docked in Reader
+  const [epubChapters, setEpubChapters] = useState([])
   const [positions, setPositions] = useState(loadPositions)
   const [cachedIds, setCachedIds] = useState(new Set())
   const [pinnedIds, setPinnedIds] = useState(new Set())
@@ -284,28 +287,44 @@ export default function App() {
   const looseHere = useMemo(() => shown.filter((i) =>
     i.seriesPath.length === (folder ? folder.seriesPath.length : 0)), [shown, folder])
 
+  // Shared download/cache path for openItem and read-along pair.
+  async function loadBlob(item) {
+    const isLocal = item.source === 'local'
+    if (!isLocal && mode !== 'drive' && !cachedIds.has(item.id)) {
+      throw new Error('Demo catalog: sign in with Google to download and open this from your Drive.')
+    }
+    setBusy(isLocal ? `Opening ${item.title}…` : `Downloading ${item.title}…`)
+    try {
+      const entry = await cache.ensure(item,
+        isLocal
+          ? async () => { throw new Error('This local file is no longer in app storage — import it again from Settings.') }
+          : drive.driveFetchFn,
+        ({ loaded, total, phase }) => setBusy(
+          `${phase === 'saving' ? 'Saving' : 'Downloading'} ${item.title}… ${total ? Math.round(loaded / total * 100) + '%' : fmtSize(loaded)}`))
+      const blob = entry?.blob || (entry instanceof Blob ? entry : null) || await cache.getCachedBlob(item.id)
+      if (!blob) throw new Error(`Could not load ${item.title} from storage.`)
+      await refreshCache()
+      return blob
+    } finally { setBusy('') }
+  }
+
+  // Combined read-along: EPUB stays open, paired audio docks in
+  // ReadAlongBar. Toggling off unmounts the bar, stopping audio.
+  async function toggleReadAlong(pair) {
+    if (readAlong) { setReadAlong(null); return }
+    setErr('')
+    try {
+      const blob = await loadBlob(pair)
+      setReadAlong({ item: pair, blob, chapterIndex: null })
+    } catch (e) { setReadAlong({ error: String(e.message || e) }) }
+  }
+
   async function openItem(item, localBlob = null) {
     setErr('')
     let blob = localBlob
     if (!blob) {
-      const isLocal = item.source === 'local'
-      if (!isLocal && mode !== 'drive' && !cachedIds.has(item.id)) {
-        setErr('Demo catalog: sign in with Google to download and open this from your Drive.')
-        return
-      }
-      try {
-        setBusy(isLocal ? `Opening ${item.title}…` : `Downloading ${item.title}…`)
-        const entry = await cache.ensure(item,
-          isLocal
-            ? async () => { throw new Error('This local file is no longer in app storage — import it again from Settings.') }
-            : drive.driveFetchFn,
-          ({ loaded, total, phase }) => setBusy(
-            `${phase === 'saving' ? 'Saving' : 'Downloading'} ${item.title}… ${total ? Math.round(loaded / total * 100) + '%' : fmtSize(loaded)}`))
-        blob = entry?.blob || (entry instanceof Blob ? entry : null) || await cache.getCachedBlob(item.id)
-        if (!blob) throw new Error(`Could not load ${item.title} from storage.`)
-        await refreshCache()
-      } catch (e) { setErr(String(e.message || e)); setBusy(''); return }
-      setBusy('')
+      try { blob = await loadBlob(item) }
+      catch (e) { setErr(String(e.message || e)); return }
     }
     const kind = item.format === 'epub' ? 'epub'
       : ['cbz', 'cbr'].includes(item.format) ? 'comic'
@@ -424,10 +443,33 @@ export default function App() {
 
   if (open) {
     const pos = positions[open.item.id] || {}
-    const common = { item: open.item, blob: open.blob, onClose: () => setOpen(null),
+    const common = { item: open.item, blob: open.blob,
+      onClose: () => { setOpen(null); setReadAlong(null); setEpubChapters([]) },
       onPosition: (p) => savePosition(open.item.id, p) }
-    if (open.kind === 'epub') return <Reader {...common} initialPosition={pos} libraryItems={readable}
-      readAlong={open.pair ? { label: 'Read along', onOpen: () => openItem(open.pair) } : undefined} />
+    if (open.kind === 'epub') return (<>
+      <Reader {...common} initialPosition={pos} libraryItems={readable}
+        onChaptersLoaded={setEpubChapters}
+        readAlong={open.pair ? {
+          label: readAlong && !readAlong.error ? 'Stop read-along' : busy ? 'Loading audio…' : 'Read along',
+          chapterIndex: readAlong?.chapterIndex ?? null,
+          onOpen: () => toggleReadAlong(open.pair),
+        } : undefined} />
+      {readAlong?.error && (
+        <div className="ss-rab" role="alert"><span className="ss-rab-title">
+          Read-along failed: {readAlong.error}</span>
+          <button type="button" className="ss-rab-btn" onClick={() => setReadAlong(null)}>✕</button></div>
+      )}
+      {readAlong && !readAlong.error && (
+        <ReadAlongBar key={readAlong.item.id} item={readAlong.item}
+          blobOrUri={readAlong.blob} epubChapters={epubChapters}
+          initialPosition={positions[readAlong.item.id]?.positionSec
+            ?? positions[readAlong.item.id]?.position ?? 0}
+          onPosition={(positionSec, durationSec) => savePosition(readAlong.item.id,
+            { positionSec, durationSec, percent: durationSec ? positionSec / durationSec * 100 : 0 })}
+          onEpubChapter={(i) => setReadAlong((r) => (r ? { ...r, chapterIndex: i } : r))}
+          onClose={() => setReadAlong(null)} />
+      )}
+    </>)
     if (open.kind === 'comic') return <ComicReader {...common} initialPage={pos.page || 0} />
     if (open.kind === 'pdf') return <PdfReader {...common} initialPage={pos.page || 0} />
     return <Player key={open.item.id} item={open.item} blobOrUri={open.blob} onClose={common.onClose}

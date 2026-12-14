@@ -1,0 +1,21 @@
+/* Docked read-along bar: above Reader (z 60), below drawers. */
+.ss-rab {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 70;
+  background: rgba(18,18,22,.97); color: #eee;
+  border-top: 1px solid rgba(255,255,255,.16);
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  font-family: system-ui, sans-serif;
+}
+.ss-rab-row { display: flex; align-items: center; gap: 6px; }
+.ss-rab-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ss-rab-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ss-rab-sub { font-size: 12px; color: #aaa; }
+.ss-rab-btn, .ss-rab-play {
+  appearance: none; border: none; background: none; color: #eee;
+  min-width: 44px; min-height: 44px; border-radius: 22px;
+  font: inherit; font-size: 14px; cursor: pointer;
+}
+.ss-rab-play { background: #8ab4f8; color: #10233f; font-size: 17px; }
+.ss-rab-btn:active { background: rgba(255,255,255,.14); }
+.ss-rab-scrub { width: 100%; accent-color: #8ab4f8; }
+.ss-rab-error { display: flex; gap: 8px; align-items: center; color: #f2b8b5; font-size: 13px; }
