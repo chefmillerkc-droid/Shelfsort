@@ -1,6 +1,8 @@
 package com.shelfsort.tts
 
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.result.ActivityResultLauncher
@@ -16,6 +18,7 @@ import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
+import java.security.MessageDigest
 import java.util.concurrent.Executor
 import org.json.JSONArray
 
@@ -130,6 +133,48 @@ class ShelfSortDriveAuthPlugin : Plugin() {
         if (pendingCall === call) {
             pendingCall = null
             cancelWatchdog()
+        }
+    }
+
+    // Signing diagnostic (2026-12-14): statusCode=8
+    // UNREGISTERED_ON_API_CONSOLE persists with the
+    // requestOfflineAccess anchor and console verified exact, so
+    // compare the INSTALLED APK's package + SHA-1 against the
+    // console Android client (40:07:...:A8:C3) directly, in-app,
+    // no adb/keytool needed. Returns first signing cert only.
+    @PluginMethod
+    fun signingInfo(call: PluginCall) {
+        try {
+            val context = activity.applicationContext
+            val packageName = context.packageName
+            val certBytes: ByteArray = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = context.packageManager.getPackageInfo(
+                    packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo
+                    ?: throw IllegalStateException("no signingInfo for $packageName")
+                val signers = if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+                signers.firstOrNull()?.toByteArray()
+                    ?: throw IllegalStateException("no signing certificate for $packageName")
+            } else {
+                @Suppress("DEPRECATION")
+                val info = context.packageManager.getPackageInfo(
+                    packageName, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.toByteArray()
+                    ?: throw IllegalStateException("no signature for $packageName")
+            }
+            val sha1 = MessageDigest.getInstance("SHA-1").digest(certBytes)
+                .joinToString(":") { "%02X".format(it) }
+            val ret = JSObject()
+            ret.put("packageName", packageName)
+            ret.put("sha1", sha1)
+            call.resolve(ret)
+        } catch (e: Exception) {
+            call.reject("signingInfo failed: ${e.message ?: e.toString()}")
         }
     }
 

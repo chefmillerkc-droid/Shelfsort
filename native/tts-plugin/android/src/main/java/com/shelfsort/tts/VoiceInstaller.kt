@@ -1,8 +1,10 @@
 package com.shelfsort.tts
 
+import android.os.Process
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -245,8 +247,23 @@ object VoiceInstaller {
         val stagingCanonical = staging.canonicalPath
         var extracted = 0L
         var lastReport = 0L
+        // Extract speed (device: ~3min for ~64MB, 2026-12-14):
+        // bzip2 decode is single-threaded pure-Java (commons-compress)
+        // and is the floor — no buffer trick changes that. What we
+        // CAN remove: the old stack put an 8KB BufferedInputStream
+        // between bzip2 and tar and wrote output unbuffered in 64KB
+        // chunks. Now: 256KB buffered compressed input under bzip2,
+        // no extra copy layer above it, 256KB copy buffer reused for
+        // every entry, 256KB buffered output. Extract thread also
+        // runs at foreground priority so Android background CPU
+        // throttling doesn't stretch the decode; restored after.
+        val buf = ByteArray(256 * 1024)
+        Process.setThreadPriority(Process.THREAD_PRIORITY_FOREGROUND)
+        try {
         TarArchiveInputStream(
-            BufferedInputStream(BZip2CompressorInputStream(FileInputStream(tarball))),
+            BZip2CompressorInputStream(
+                BufferedInputStream(FileInputStream(tarball), 256 * 1024),
+            ),
         ).use { tar ->
             var entry = tar.nextEntry
             while (entry != null) {
@@ -264,8 +281,7 @@ object VoiceInstaller {
                         outFile.mkdirs()
                     } else {
                         outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { out ->
-                            val buf = ByteArray(64 * 1024)
+                        BufferedOutputStream(FileOutputStream(outFile), 256 * 1024).use { out ->
                             while (true) {
                                 // Cancel lands mid-extract too: checked
                                 // every chunk, not just per entry.
@@ -294,6 +310,9 @@ object VoiceInstaller {
                 }
                 entry = tar.nextEntry
             }
+        }
+        } finally {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
         }
         onProgress("extract", extracted, extracted)
     }

@@ -175,6 +175,14 @@
 .ss-page-inner pre, .ss-reader .reader-page-measure pre { white-space: pre-wrap; overflow-x: clip; text-align: left; }
 .ss-page-inner table, .ss-reader .reader-page-measure table { table-layout: fixed; width: 100%; }
 .ss-page-inner a { color: var(--ss-accent) !important; text-decoration: none; }
+/* TTS sentence highlight: must outrank the .ss-page-inner * reset
+   above (transparent !important), which made marks invisible. */
+.ss-page-inner mark.ss-tts-hl {
+  background-color: var(--ss-accent) !important;
+  color: var(--ss-bg) !important;
+  border-radius: 3px;
+  padding: 0 1px;
+}
 
 /* Hidden measurer: width/font set inline to match the visible page;
    the .reader-page-measure child paginate.js creates gets the same

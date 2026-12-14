@@ -7,11 +7,8 @@
 //     sentences={chapterSentences}        // splitSentences(chapterText)
 //     currentSentence={highlightIndex}    // where Play starts from
 //     onSentence={(i) => { setHighlightIndex(i); turnPageIfNeeded(i) }}
-//     pageBreaks={[0, 14, 29]}            // optional: sentence index that
-//                                         // starts each page
-//     onPageAdvance={(i) => nextPage()}   // optional: fired when speech
-//                                         // crosses a pageBreaks entry;
-//                                         // Reader does the curl+haptic
+//     (auto page-turn is Reader's alone, from onSentence — a second
+//     advance signal here double-turned pages on device #51)
 //     voiceId={voiceId} onVoiceChange={setVoiceId}   // optional controlled
 //     speed={speed} pitch={pitch}
 //     onSettingsChange={({speed, pitch}) => …}       // optional controlled
@@ -22,7 +19,7 @@
 // per-book voice memory (localStorage by book id) + global speed/pitch.
 // Sentence highlighting is the Reader's job via onSentence; this bar
 // never touches page DOM. Auto page-turn is likewise the Reader's curl
-// (with its haptic) triggered from onSentence/onPageAdvance.
+// (with its haptic) triggered from onSentence only.
 //
 // On web there is no neural engine and NO Google/speechSynthesis
 // fallback (Casey's call): the bar shows the unavailable message and
@@ -53,8 +50,6 @@ export default function TtsBar({
   sentences = [],
   currentSentence = 0,
   onSentence,
-  onPageAdvance,
-  pageBreaks,
   voiceId: voiceIdProp,
   onVoiceChange,
   speed: speedProp,
@@ -187,9 +182,6 @@ export default function TtsBar({
       onSentence: (i) => {
         lastSentenceRef.current = i
         onSentence?.(i)
-        if (pageBreaks?.includes(i) && i > startSentenceRef.current) {
-          onPageAdvance?.(i)
-        }
       },
       onState: setPlayState,
       onDone: () => setPlayState('idle'),
@@ -198,7 +190,7 @@ export default function TtsBar({
         setError(err?.message || 'Reading aloud failed.')
       },
     }).catch(() => {}) // onError already surfaced it
-  }, [sentences, voiceId, speed, pitch, onSentence, onPageAdvance, pageBreaks])
+  }, [sentences, voiceId, speed, pitch, onSentence])
 
   const handlePlayPause = async () => {
     const engine = getTtsEngine()

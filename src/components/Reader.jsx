@@ -45,7 +45,7 @@ import { paginateChapterDom, nextPageIndex } from '../lib/paginate.js'
 import PageCurl from './PageCurl.jsx'
 import TtsBar from './TtsBar.jsx'
 import AskPanel from './AskPanel.jsx'
-import { splitSentences, pageBreaksForSentences } from '../lib/tts.js'
+import { splitSentences, pageBreaksForSentences, highlightSentenceInHtml } from '../lib/tts.js'
 import './reader.css'
 
 const THEMES = ['black', 'white', 'sepia']
@@ -355,15 +355,16 @@ export default function Reader({ item, blob, initialPosition, onPosition, onClos
   const pageBreaks = useMemo(
     () => pageBreaksForSentences(pages, chapterSentences),
     [pages, chapterSentences])
+  // Fresh refs for the TTS sentence callback: the engine captures
+  // onSentence when Play is tapped, so closing over pageIndex /
+  // pageBreaks state made every sentence compare against the stale
+  // starting page and command a turn nearly every sentence
+  // (device #51, pages racing). Refs always read current values.
+  const pageBreaksRef = useRef([0])
+  pageBreaksRef.current = pageBreaks
   const highlightHtml = (html) => {
     if (!listen) return html
-    const sent = chapterSentences[ttsSentence]
-    if (!sent || sent.length < 12) return html
-    const esc = sent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    try {
-      return html.replace(new RegExp(esc.slice(0, 120)),
-        (m) => `<mark class="ss-tts-hl">${m}</mark>`)
-    } catch { return html }
+    return highlightSentenceInHtml(html, chapterSentences[ttsSentence])
   }
 
   // ---- page nodes for PageCurl ----
@@ -524,15 +525,18 @@ export default function Reader({ item, blob, initialPosition, onPosition, onClos
           bookId={item.id}
           sentences={chapterSentences}
           currentSentence={ttsSentence}
-          pageBreaks={pageBreaks}
           onSentence={(i) => {
+            // Single source of truth for auto page-turn: here.
+            // TtsBar used to ALSO fire onPageAdvance for the same
+            // sentence — double advance, pages racing (device #51).
             setTtsSentence(i)
-            const pg = pageBreaks.reduce((acc, b, idx) => (i >= b ? idx : acc), 0)
-            if (pg !== pageIndex && pg < pages.length) {
-              setCommand({ dir: pg > pageIndex ? 1 : -1, nonce: Date.now() + Math.random() })
+            const breaks = pageBreaksRef.current
+            const cur = stateRef.current.pageIndex
+            const pg = breaks.reduce((acc, b, idx) => (i >= b ? idx : acc), 0)
+            if (pg !== cur && pg < (stateRef.current.pages?.length || 0)) {
+              setCommand({ dir: pg > cur ? 1 : -1, nonce: Date.now() + Math.random() })
             }
           }}
-          onPageAdvance={() => setCommand({ dir: 1, nonce: Date.now() + Math.random() })}
           onClose={() => setListen(false)}
         />
       )}

@@ -15,6 +15,7 @@ import {
   signInNativeAuthorizationClient,
   DRIVE_FILE_ONLY_SCOPES,
   getDriveAuthPlugin,
+  getSigningInfo,
   USERINFO_TIMEOUT_MS,
 } from '../src/lib/drive.js'
 
@@ -274,4 +275,26 @@ test('DriveAuth callback parses result Intent regardless of resultCode', async (
   assert.doesNotMatch(kt, /cancelled or denied \(resultCode=/)
   const app = await readFile(new URL('../src/App.jsx', import.meta.url), 'utf8')
   assert.match(app, /Sign in \(drive\.file only\)/)
+})
+
+test('signingInfo diagnostic: native SHA-1 + Settings UI + JS passthrough', async () => {
+  const kt = readFileSync(new URL(
+    '../native/tts-plugin/android/src/main/java/com/shelfsort/tts/ShelfSortDriveAuthPlugin.kt',
+    import.meta.url), 'utf8')
+  assert.match(kt, /fun signingInfo\(call: PluginCall\)/)
+  assert.match(kt, /PackageManager\.GET_SIGNING_CERTIFICATES/)
+  assert.match(kt, /Build\.VERSION_CODES\.P/)
+  assert.match(kt, /PackageManager\.GET_SIGNATURES/)
+  assert.match(kt, /MessageDigest\.getInstance\("SHA-1"\)/)
+  assert.match(kt, /joinToString\(":"\)/)
+  assert.match(kt, /ret\.put\("packageName", packageName\)/)
+  assert.match(kt, /ret\.put\("sha1", sha1\)/)
+  const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8')
+  assert.match(app, /Show signing info/)
+  assert.match(app, /drive\.getSigningInfo\(\)/)
+  assert.match(app, /Copy signing info/)
+  const info = await getSigningInfo(() => ({
+    signingInfo: async () => ({ packageName: 'com.shelfsort.app', sha1: '40:07:AA' }),
+  }))
+  assert.deepEqual(info, { packageName: 'com.shelfsort.app', sha1: '40:07:AA' })
 })

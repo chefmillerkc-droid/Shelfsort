@@ -147,6 +147,7 @@ export default function App() {
   }, [busy])
   const [confirmDelete, setConfirmDelete] = useState(null)
   const [netTest, setNetTest] = useState(null) // {running, lines[], report}
+  const [signing, setSigning] = useState(null) // {packageName, sha1} | {error}
   const netTestRef = useRef(false)
   const fileRef = useRef(null)
   const signInRef = useRef(false)
@@ -196,6 +197,16 @@ export default function App() {
       setMode('drive'); setFolder(null)
       try { const p = await drive.readPositions(); if (p?.positions) setPositions((prev) => drive.mergePositions(p.positions, prev)) } catch { /* local only */ }
     } catch (e) { setErr(String(e.message || e)) } finally { signInRef.current = false; setBusy('') }
+  }
+
+  // Signing diagnostic (Settings, under Google Drive): installed
+  // package + SHA-1 vs console Android client, for statusCode=8.
+  const showSigningInfo = async () => {
+    try {
+      setSigning(await drive.getSigningInfo())
+    } catch (e) {
+      setSigning({ error: String(e?.message || e) })
+    }
   }
 
   // Network diagnostic (Settings): five sequential probes splitting
@@ -528,8 +539,25 @@ export default function App() {
       {nav === 'settings' && (
         <div className="section">
           <h2>Settings</h2>
-          <div className="setrow"><div><div>Google Drive</div>
-            <div className="d">{mode === 'drive' ? 'Signed in — library mirrors your Drive folders.' : 'Not signed in. Browsing the demo catalog.'}</div></div>
+          <div className="setrow"><div style={{ flex: 1 }}><div>Google Drive</div>
+            <div className="d">{mode === 'drive' ? 'Signed in — library mirrors your Drive folders.' : 'Not signed in. Browsing the demo catalog.'}</div>
+            <button className="btn ghost" style={{ marginTop: 6 }} onClick={showSigningInfo}>Show signing info</button>
+            {signing && (signing.error ? (
+              <div className="d" style={{ marginTop: 6, fontFamily: 'monospace', wordBreak: 'break-word' }}>{signing.error}</div>
+            ) : (
+              <>
+                <textarea readOnly rows={2}
+                  value={`${signing.packageName}\nSHA-1 ${signing.sha1}`}
+                  style={{ width: '100%', marginTop: 6, fontFamily: 'monospace', fontSize: 12 }}
+                  onFocus={(e) => e.target.select()} />
+                <button className="btn ghost" style={{ marginTop: 6 }} onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(`${signing.packageName} SHA-1 ${signing.sha1}`)
+                    setNotice('Signing info copied.')
+                  } catch { setNotice('Copy failed — long-press the text above to copy it.') }
+                }}>Copy signing info</button>
+              </>
+            ))}</div>
             {mode !== 'drive' && <><button className="btn" onClick={() => signIn(false)} disabled={Boolean(busy)}>Sign in</button>
             <button className="btn ghost" onClick={() => signIn(true)} disabled={Boolean(busy)}>Sign in (drive.file only)</button></>}
           </div>

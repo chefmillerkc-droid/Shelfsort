@@ -358,6 +358,21 @@ export function getDriveAuthPlugin() {
   }
 }
 
+// Signing diagnostic (Settings): installed package + SHA-1 from
+// the native plugin, to compare against the console Android
+// client when Play services returns statusCode=8
+// UNREGISTERED_ON_API_CONSOLE. Plugin obtained synchronously
+// (thenable proxy — see getDriveAuthPlugin); only the method
+// call's promise is awaited, never the proxy itself.
+export async function getSigningInfo(pluginFactory = getDriveAuthPlugin) {
+  const plugin = pluginFactory()
+  const info = await plugin.signingInfo()
+  return {
+    packageName: String(info?.packageName || ''),
+    sha1: String(info?.sha1 || ''),
+  }
+}
+
 // Build 11:09 UTC hang (Casey 2026-12-14 5:21-5:23am CT): the 60s
 // race covered ONLY plugin.authorize(). The dynamic plugin load
 // before it and the userinfo fetch after it had no deadline at all,

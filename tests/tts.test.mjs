@@ -27,6 +27,7 @@ import {
   speakSentences,
   splitSentences,
   pageBreaksForSentences,
+  highlightSentenceInHtml,
   voiceDownloadProgress,
 } from '../src/lib/tts.js'
 
@@ -457,4 +458,46 @@ test('pageBreaksForSentences: degenerate inputs', () => {
   assert.deepEqual(pageBreaksForSentences(null, null), [0])
   assert.deepEqual(
     pageBreaksForSentences([{ text: 'Only page.' }], ['Only page.']), [0])
+})
+
+test('highlightSentenceInHtml: entities and inline tags between words', () => {
+  const html = '<p>Tom &amp; Jerry <em>ran</em> home, didn&#8217;t they? Yes.</p>'
+  const out = highlightSentenceInHtml(html, "Tom & Jerry ran home, didn't they?")
+  assert.ok(out.includes('<mark class="ss-tts-hl">Tom &amp; Jerry <em>ran</em> home, didn&#8217;t they</mark>'))
+})
+
+test('highlightSentenceInHtml: smart punctuation + nbsp in page HTML', () => {
+  const html = '<p>“Wait&nbsp;—” she said. Then silence.</p>'
+  const out = highlightSentenceInHtml(html, '"Wait —" she said.')
+  assert.ok(out.includes('<mark class="ss-tts-hl">'))
+  assert.ok(out.includes('she said</mark>'))
+})
+
+test('highlightSentenceInHtml: spanning sentence marks visible suffix', () => {
+  const html = '<p>the page boundary here. Next one follows.</p>'
+  const out = highlightSentenceInHtml(
+    html, 'A very long sentence that crosses the page boundary here.')
+  assert.ok(out.includes('<mark class="ss-tts-hl">page boundary here</mark>'))
+})
+
+test('highlightSentenceInHtml: no match / degenerate returns html unchanged', () => {
+  assert.equal(highlightSentenceInHtml('<p>Other text.</p>', 'Not present here at all.'), '<p>Other text.</p>')
+  assert.equal(highlightSentenceInHtml('<p>Hi.</p>', 'Hi.'), '<p>Hi.</p>')
+  assert.equal(highlightSentenceInHtml('', 'Some sentence here.'), '')
+  assert.equal(highlightSentenceInHtml('<p>x</p>', ''), '<p>x</p>')
+})
+
+test('no double page-advance: TtsBar/Reader have no onPageAdvance path', () => {
+  // Device #51: Reader onSentence turned to the computed page AND
+  // TtsBar onPageAdvance fired a second turn for the same sentence.
+  const reader = readFileSync(new URL('../src/components/Reader.jsx', import.meta.url), 'utf8')
+  const bar = readFileSync(new URL('../src/components/TtsBar.jsx', import.meta.url), 'utf8')
+  assert.ok(!/onPageAdvance\s*[=:]/.test(reader))
+  assert.ok(!/onPageAdvance\s*[=:.]/.test(bar))
+  // Sentence callback must read fresh refs, not stale captured state.
+  assert.ok(reader.includes('pageBreaksRef.current'))
+  assert.ok(reader.includes('stateRef.current.pageIndex'))
+  // Highlight mark must outrank the transparent page-inner reset.
+  const css = readFileSync(new URL('../src/components/reader.css', import.meta.url), 'utf8')
+  assert.ok(css.includes('mark.ss-tts-hl'))
 })

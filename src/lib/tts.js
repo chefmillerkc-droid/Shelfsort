@@ -209,6 +209,54 @@ export function pageBreaksForSentences(pages, sentences) {
 }
 
 /**
+ * Wrap the spoken sentence in <mark class="ss-tts-hl"> inside page
+ * HTML. The sentence comes from chapter textContent (decoded
+ * entities, smart punctuation, collapsed whitespace) while the page
+ * is raw EPUB HTML (&amp; / &#8217; entities, <em> tags between or
+ * inside words), so a literal regex of the sentence never matches —
+ * nothing highlighted on device (Casey 2026-12-14). Instead build a
+ * word pattern: words joined by a separator that swallows tags,
+ * entities and punctuation. Falls back to a prefix (sentence runs
+ * off the page bottom) or suffix (sentence started on the previous
+ * page) so a spanning sentence still marks its visible part.
+ */
+const HL_SEPARATOR = '(?:<[^>]+>|&[a-zA-Z#0-9]+;|[^A-Za-z0-9])+?'
+function hlWordPattern(word) {
+  return word.split('').map((ch) => {
+    if (ch === "'" || ch === '\u2019' || ch === '\u2018') {
+      return "(?:['\u2018\u2019]|&#0*39;|&#0*8217;|&apos;|&rsquo;|&lsquo;)"
+    }
+    return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  }).join('(?:<[^>]+>)*')
+}
+export function highlightSentenceInHtml(html, sentence) {
+  if (!html || !sentence) return html
+  const words = String(sentence).match(/[A-Za-z0-9]+(?:['\u2018\u2019][A-Za-z]+)?/g) || []
+  if (words.length < 2) return html
+  const attempts = []
+  const seen = new Set()
+  const add = (ws) => {
+    if (ws.length < 2) return
+    const key = ws.join(' ')
+    if (!seen.has(key)) { seen.add(key); attempts.push(ws) }
+  }
+  add(words.slice(0, 60))
+  for (const n of [16, 12, 8, 5, 3]) {
+    add(words.slice(0, n))
+    add(words.slice(-n))
+  }
+  for (const ws of attempts) {
+    try {
+      const re = new RegExp(ws.map(hlWordPattern).join(HL_SEPARATOR), 'i')
+      if (re.test(html)) {
+        return html.replace(re, (m) => `<mark class="ss-tts-hl">${m}</mark>`)
+      }
+    } catch { /* try next attempt */ }
+  }
+  return html
+}
+
+/**
  * Split one long sentence into synthesis-sized chunks at clause
  * boundaries. Piper latency grows with input length; chunking keeps
  * first-audio fast and pause responsive. Highlighting stays at the
