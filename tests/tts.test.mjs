@@ -469,7 +469,11 @@ test('download guard: stall error carries last phase and bytes', () => {
 
 test('download route: CapacitorHttp native, fetch web-only, no silent fallback', () => {
   const src = readFileSync(new URL('../src/lib/tts.js', import.meta.url), 'utf8')
-  assert.ok(src.includes("await import('@capacitor/core')"))
+  // Static Capacitor imports: dynamic package import() hung on device
+  // (2026-12-14 sign-in stage=plugin-load, voice connecting/0 bytes).
+  assert.ok(src.includes("from '@capacitor/core'"))
+  assert.ok(src.includes("from '@capacitor/filesystem'"))
+  assert.ok(!/await import\('@capacitor/.test(src))
   assert.ok(src.includes('capacitorHttp.request({'))
   assert.ok(src.includes("responseType: 'arraybuffer'"))
   assert.ok(src.includes('isNative: Boolean(Capacitor?.isNativePlatform?.())'))

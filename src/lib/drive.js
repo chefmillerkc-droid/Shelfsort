@@ -33,6 +33,13 @@ import {
   DRIVE_FILE_SCOPE,
 } from './driveConfig.js'
 import { normalizeItems } from './catalogDrive.js'
+// Static imports ONLY for Capacitor packages (Casey 2026-12-14 5:48am
+// CT): dynamic import('@capacitor/core') never resolved on device
+// (sign-in stage=plugin-load timeout), same hang class as voice
+// downloads. Static imports load with the main bundle — proven by
+// nativeAudio/audioStore/haptics which already import statically.
+import { Capacitor, registerPlugin } from '@capacitor/core'
+import { SocialLogin } from '@capgo/capacitor-social-login'
 
 export class DriveError extends Error {
   constructor(message, status = 0) {
@@ -93,8 +100,8 @@ export function signOut() {
   } catch { /* revocation is best-effort; local token is already gone */ }
   if (isNativePlatform()) {
     // Best-effort; local token above is already cleared either way.
-    import('@capgo/capacitor-social-login')
-      .then(({ SocialLogin }) => SocialLogin.logout({ provider: 'google' }))
+    Promise.resolve()
+      .then(() => SocialLogin.logout({ provider: 'google' }))
       .catch(() => {})
   }
 }
@@ -321,11 +328,10 @@ export function isDriveAuthUnavailable(err) {
 }
 
 async function getDriveAuthPlugin() {
-  const core = await import('@capacitor/core')
-  if (!core.Capacitor?.isNativePlatform?.()) {
+  if (!Capacitor?.isNativePlatform?.()) {
     throw new Error('ShelfSortDriveAuth plugin unavailable (not native)')
   }
-  return core.registerPlugin('ShelfSortDriveAuth')
+  return registerPlugin('ShelfSortDriveAuth')
 }
 
 // Build 11:09 UTC hang (Casey 2026-12-14 5:21-5:23am CT): the 60s
@@ -411,10 +417,7 @@ export async function signInNativeAuthorizationClient(config, {
 
 async function signInNativeSocialLogin(config, onStage) {
   try { onStage?.(AUTHORIZATION_STAGES['plugin-load']) } catch { /* UI only */ }
-  let SocialLogin
-  try {
-    ;({ SocialLogin } = await import('@capgo/capacitor-social-login'))
-  } catch {
+  if (!SocialLogin) {
     throw new DriveError(
       'Native Google OAuth not configured: @capgo/capacitor-social-login ' +
       'is not available in this build. See GOOGLE_SETUP.md.',

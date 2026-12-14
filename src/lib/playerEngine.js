@@ -30,6 +30,11 @@ import {
   MAX_COVER_BYTES, bytesToDataUrl,
 } from './audio.js'
 import { mapChapters, audioChapterAtTime } from './readalong.js'
+// Static Capacitor + nativeAudio imports: dynamic package import()
+// hung on device (2026-12-14); no cycle (nativeAudio imports neither
+// playerEngine nor audio/readalong).
+import { Capacitor } from '@capacitor/core'
+import { createAudioController } from './nativeAudio.js'
 
 export { formatTime }
 export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2]
@@ -579,12 +584,8 @@ export function createPlayerEngine(opts = {}) {
     if (isFileUri) {
       // Native path only when actually on a native platform.
       let native = false
-      try {
-        const { Capacitor } = await import('@capacitor/core')
-        native = Capacitor.isNativePlatform()
-      } catch { native = false }
+      try { native = Capacitor.isNativePlatform() } catch { native = false }
       if (native) {
-        const { createAudioController } = await import('./nativeAudio.js')
         // Native artwork needs a data/http URL, not a blob: URL.
         let coverDataUrl = /^(https?|data):/i.test(coverUrl || item.coverUrl || '')
           ? (coverUrl || item.coverUrl) : ''

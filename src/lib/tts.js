@@ -44,6 +44,10 @@
 // imports nothing) and Node-safe.
 
 import { bytesToBase64 } from './cache.js'
+// Static Capacitor imports: dynamic import() of these packages hung
+// on device (2026-12-14, voice download connecting/0 bytes).
+import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core'
+import { Filesystem, Directory } from '@capacitor/filesystem'
 
 export const TTS_UNAVAILABLE_MESSAGE =
   'Neural voices need the ShelfSort Android app — they run offline on the phone and are not available in the browser.'
@@ -422,14 +426,8 @@ let pluginPromise = null
 async function getNativePlugin() {
   if (!pluginPromise) {
     pluginPromise = (async () => {
-      let core
-      try {
-        core = await import('@capacitor/core')
-      } catch {
-        throw new TtsUnavailableError()
-      }
-      if (!core.Capacitor?.isNativePlatform?.()) throw new TtsUnavailableError()
-      return core.registerPlugin('ShelfSortTts')
+      if (!Capacitor?.isNativePlatform?.()) throw new TtsUnavailableError()
+      return registerPlugin('ShelfSortTts')
     })()
     // Don't cache a rejection forever (e.g. plugin registered later).
     pluginPromise.catch(() => { pluginPromise = null })
@@ -941,13 +939,10 @@ export async function downloadVoice(voiceId, onProgress) {
     const installed = await plugin.listInstalled().catch(() => null)
     const existing = installed?.voices?.find((v) => v.id === voiceId)
     if (existing) return { voiceId, sizeBytes: existing.sizeBytes }
-    let Filesystem = null
-    let Directory = null
     const path = voiceTarballPath(voiceId)
-    try {
-      ;({ Filesystem, Directory } = await import('@capacitor/filesystem'))
-    } catch (err) {
-      throw new Error(formatVoiceDownloadError('write', err))
+    if (!Filesystem || !Directory) {
+      throw new Error(formatVoiceDownloadError('write',
+        new Error('@capacitor/filesystem unavailable')))
     }
     try {
       await Filesystem.mkdir({
@@ -959,7 +954,6 @@ export async function downloadVoice(voiceId, onProgress) {
       // Native: CapacitorHttp whole-body request. Non-native/web dev
       // only: streaming fetch (fetchVoiceTarball branches; on native
       // there is no fallback to the fetch that hung in build #38).
-      const { Capacitor, CapacitorHttp } = await import('@capacitor/core')
       const { readChunk, totalBytes, source } = await fetchVoiceTarball(voice, {
         isNative: Boolean(Capacitor?.isNativePlatform?.()),
         capacitorHttp: CapacitorHttp,

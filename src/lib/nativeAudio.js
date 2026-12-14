@@ -45,6 +45,7 @@
 //   50 = COMPLETED, 55 = DURATION, 5 = ERROR, 11 = CANPLAY.
 import { Capacitor } from '@capacitor/core'
 import { Filesystem, Directory } from '@capacitor/filesystem'
+import { Playlist } from 'capacitor-plugin-playlist'
 
 const MSG_PLAYING = 30
 const MSG_PAUSE = 35
@@ -117,7 +118,6 @@ function createHtmlController({ fileBuf, fileName, startPosition, cbs }) {
 }
 
 async function createNativeController({ book, startPosition, cbs, pauseOnDestroy }) {
-  const { Playlist } = await import('capacitor-plugin-playlist')
   let handle = null
   let destroyed = false
   let pendingSeek = startPosition || 0

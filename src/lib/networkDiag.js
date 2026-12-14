@@ -5,6 +5,10 @@
 // (CapacitorHttp native vs WebView fetch) is broken. Five sequential
 // probes, 10s each, exact result lines — no guessing from a spinner.
 
+// Static Capacitor import: dynamic import() hung on device
+// (2026-12-14) — the diagnostic itself must not hang on plugin load.
+import { Capacitor, CapacitorHttp } from '@capacitor/core'
+
 export const NETWORK_PROBE_TIMEOUT_MS = 10_000
 
 export const CORI_VOICE_URL =
@@ -201,7 +205,6 @@ export async function runNetworkProbes({
 // then report UnavailableError verbatim instead of pretending).
 export async function loadCapacitorHttp() {
   try {
-    const { Capacitor, CapacitorHttp } = await import('@capacitor/core')
     return Capacitor?.isNativePlatform?.() ? CapacitorHttp : null
   } catch {
     return null

@@ -15,6 +15,12 @@
 //     and local imports are pinned so that action never eats them.
 // No prefetching: bytes only arrive when ensure() is called on open.
 
+// Static Capacitor imports: dynamic import() of these packages hung
+// on device (2026-12-14). Web/tests: Capacitor.isNativePlatform()
+// is false, backend detection falls through as before.
+import { Capacitor } from '@capacitor/core'
+import { Filesystem, Directory } from '@capacitor/filesystem'
+
 export const CACHE_CAP_BYTES = Infinity // no cap; kept for API compat
 
 export class CacheCapacityError extends Error {
@@ -382,12 +388,9 @@ function base64ToBlob(base64, type) {
 }
 
 async function detectBackend() {
-  // Native first. Dynamic imports keep Capacitor out of Node tests and
-  // the web bundle's critical path; any failure falls through to web.
+  // Native first; any failure falls through to web.
   try {
-    const { Capacitor } = await import('@capacitor/core')
     if (Capacitor?.isNativePlatform?.()) {
-      const { Filesystem, Directory } = await import('@capacitor/filesystem')
       return new NativeBackend(Filesystem, Directory, {
         convertFileSrc: Capacitor.convertFileSrc?.bind(Capacitor) || null,
       })
