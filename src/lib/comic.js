@@ -1,6 +1,9 @@
 // Comic archives.
 //
-// CBZ (zip) is parsed with JSZip, as before. CBR (RAR), CBT (tar, plain
+// CBZ (zip) is parsed with the slice-based range reader in
+// zipRange.js (ZIP64-aware, never whole-file — a 2.01GB CBZ opens
+// page-by-page; JSZip + whole-blob arrayBuffer died at ~2GB with
+// NotReadableError, Casey 2026-12-14). CBR (RAR), CBT (tar, plain
 // or gzip/bzip2/xz-compressed) and CB7 (7z) are parsed with libarchive.js
 // (libarchive compiled to WebAssembly, v2.0.2), which claims ZIP, 7-Zip,
 // RAR v4, RAR v5 and TAR. The old note that "no reliable browser RAR5
@@ -17,7 +20,7 @@
 // worker chunk and its .wasm are bundled from node_modules on the
 // build runner — no binary files are committed to the repo and no
 // workflow change is needed for them.
-import JSZip from 'jszip'
+import { openZipRange, asBlobLike } from './zipRange.js'
 
 const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|bmp)$/i
 const COMIC_EXT = /\.(cbz|cbr|cbt|cb7)$/i
@@ -138,20 +141,43 @@ function isComicInfoName(name) {
   return /(^|\/)ComicInfo\.xml$/i.test(name)
 }
 
-async function parseZipComic(arrayBuffer, fallbackName, ext) {
-  const zip = await JSZip.loadAsync(arrayBuffer)
-  const allNames = Object.keys(zip.files).filter((n) => !zip.files[n].dir)
+// Index cache: ComicReader asks for one page at a time; re-reading
+// the central directory per page would waste the range reader.
+const zipIndexCache = new WeakMap()
+function zipIndex(source) {
+  const key = (source && typeof source === 'object') ? source : null
+  if (key && zipIndexCache.has(key)) return zipIndexCache.get(key)
+  const promise = openZipRange(source)
+  if (key) {
+    zipIndexCache.set(key, promise)
+    promise.catch(() => zipIndexCache.delete(key))
+  }
+  return promise
+}
+
+const PAGE_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', xml: 'text/xml' }
+export function pageMimeOf(name) {
+  return PAGE_MIME[comicExtOf(name)] || 'application/octet-stream'
+}
+
+async function parseZipComic(source, fallbackName, ext) {
+  const zip = await zipIndex(source)
+  const allNames = zip.entries.filter((e) => !e.isDir).map((e) => e.name)
   const names = allNames.filter(isImageName).sort(naturalCompare)
   if (!names.length) throw new Error('No images found in this comic archive')
   let comicInfo = {}
   const infoName = allNames.filter(isComicInfoName).sort((a, b) => a.length - b.length)[0]
-  if (infoName) {
-    try { comicInfo = parseComicInfoXml(await zip.file(infoName).async('text')) } catch { /* metadata is best-effort */ }
+  if (infoName && zip.byName.get(infoName).uncompressedSize <= 2 * 1024 * 1024) {
+    try { comicInfo = parseComicInfoXml(await (await zip.extract(zip.byName.get(infoName), 'text/xml')).text()) } catch { /* metadata is best-effort */ }
   }
   let coverDataUrl = ''
   try {
-    const blob = await zip.file(names[0]).async('blob')
-    coverDataUrl = await blobToDataUrl(blob)
+    const cover = zip.byName.get(names[0])
+    // A data-URL cover is for library thumbs; never materialise a
+    // giant first page as base64 just for metadata.
+    if (cover.uncompressedSize <= 8 * 1024 * 1024) {
+      coverDataUrl = await blobToDataUrl(await zip.extract(cover, pageMimeOf(names[0])))
+    }
   } catch { /* cover is best-effort */ }
   return baseMetadata({ fallbackName, ext, coverDataUrl, pageNames: names, comicInfo })
 }
@@ -175,9 +201,13 @@ async function getLibarchive() {
   return libarchiveInit
 }
 
-async function withLibarchiveArchive(arrayBuffer, fallbackName, fn) {
+async function withLibarchiveArchive(source, fallbackName, fn) {
   const Archive = await getLibarchive()
-  const archive = await Archive.open(new File([arrayBuffer], fallbackName))
+  // libarchive.js takes a File; a Blob passes through without a
+  // whole-file arrayBuffer copy on our side.
+  const file = source instanceof File ? source
+    : new File([asBlobLike(source)], fallbackName)
+  const archive = await Archive.open(file)
   try {
     return await fn(archive)
   } finally {
@@ -194,8 +224,8 @@ function flattenLibarchiveEntries(arr) {
     .map((e) => ({ fullPath: `${e.path || ''}${e.file.name}`, entry: e.file }))
 }
 
-async function parseLibarchiveComic(arrayBuffer, fallbackName, ext) {
-  return withLibarchiveArchive(arrayBuffer, fallbackName, async (archive) => {
+async function parseLibarchiveComic(source, fallbackName, ext) {
+  return withLibarchiveArchive(source, fallbackName, async (archive) => {
     const entries = flattenLibarchiveEntries(await archive.getFilesArray())
     const info = entries.find((e) => isComicInfoName(e.fullPath))
     let comicInfo = {}
@@ -218,10 +248,11 @@ async function parseLibarchiveComic(arrayBuffer, fallbackName, ext) {
   })
 }
 
-export async function parseComic(arrayBuffer, fallbackName) {
+// source: Blob (preferred — disk-backed, any size) or ArrayBuffer.
+export async function parseComic(source, fallbackName) {
   const ext = comicExtOf(fallbackName)
-  if (ext === 'cbz') return parseZipComic(arrayBuffer, fallbackName, ext)
-  if (isLibarchiveFile(fallbackName)) return parseLibarchiveComic(arrayBuffer, fallbackName, ext)
+  if (ext === 'cbz') return parseZipComic(source, fallbackName, ext)
+  if (isLibarchiveFile(fallbackName)) return parseLibarchiveComic(source, fallbackName, ext)
   throw new Error(`Unsupported comic archive: .${ext}`)
 }
 
@@ -231,20 +262,20 @@ export const parseCbz = parseComic
 // Load every page (in pageNames order) with a single archive open.
 // Returns [{ name, blob }] — the viewer's object URLs are built from
 // these, so a 200-page comic does not re-open its archive 200 times.
-export async function loadComicPages(arrayBuffer, pageNames, fallbackName) {
+export async function loadComicPages(source, pageNames, fallbackName) {
   const ext = comicExtOf(fallbackName)
   if (ext === 'cbz') {
-    const zip = await JSZip.loadAsync(arrayBuffer)
+    const zip = await zipIndex(source)
     const out = []
     for (const name of pageNames) {
-      const file = zip.file(name)
-      if (!file) throw new Error(`Page not found in archive: ${name}`)
-      out.push({ name, blob: await file.async('blob') })
+      const entry = zip.byName.get(name)
+      if (!entry) throw new Error(`Page not found in archive: ${name}`)
+      out.push({ name, blob: await zip.extract(entry, pageMimeOf(name)) })
     }
     return out
   }
   if (isLibarchiveFile(fallbackName)) {
-    return withLibarchiveArchive(arrayBuffer, fallbackName, async (archive) => {
+    return withLibarchiveArchive(source, fallbackName, async (archive) => {
       const byName = new Map(flattenLibarchiveEntries(await archive.getFilesArray()).map((e) => [e.fullPath, e.entry]))
       const out = []
       for (const name of pageNames) {
@@ -259,14 +290,14 @@ export async function loadComicPages(arrayBuffer, pageNames, fallbackName) {
   throw new Error(`Unsupported comic archive: .${ext}`)
 }
 
-export async function getComicPageBlob(arrayBuffer, pageName, fallbackName) {
-  const pages = await loadComicPages(arrayBuffer, [pageName], fallbackName)
+export async function getComicPageBlob(source, pageName, fallbackName) {
+  const pages = await loadComicPages(source, [pageName], fallbackName)
   return pages[0].blob
 }
 
 // Backwards-compatible name.
-export async function getCbzPageBlob(arrayBuffer, pageName) {
-  return getComicPageBlob(arrayBuffer, pageName, 'book.cbz')
+export async function getCbzPageBlob(source, pageName) {
+  return getComicPageBlob(source, pageName, 'book.cbz')
 }
 
 export function blobToDataUrl(blob) {

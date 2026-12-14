@@ -13,6 +13,7 @@
 // reading position saved before this feature still resumes.
 
 import { cleanTitle } from './catalogDrive.js'
+import { cleanMetaText, isPlausibleTitle } from './audio.js'
 
 export const LOCAL_LIBRARY_KEY = 'shelfsort-local-library-v1'
 export const LOCAL_FORMATS = {
@@ -41,12 +42,18 @@ export function makeLocalItem(file, meta = {}, now = Date.now()) {
   const format = formatForFile(file.name)
   if (!format) throw new Error(`Unsupported file: ${file.name}`)
   const id = localItemId(file.name, file.size)
-  const series = String(meta.series || '').trim()
+  const series = cleanMetaText(meta.series || '')
+  // Embedded title wins only when plausible: a ripper credit with a
+  // social handle / mojibake in ©nam (God's Junk Drawer, 2026-12-14)
+  // falls back to the filename, minus a trailing [ASIN] tag.
+  const embedded = cleanMetaText(meta.title || '')
+  const filename = cleanTitle(file.name).replace(/\s*\[[A-Z0-9]{10}\]\s*$/i, '').trim()
+  const author = cleanMetaText(meta.author || '')
   return {
     id,
     name: file.name,
-    title: String(meta.title || '').trim() || cleanTitle(file.name),
-    author: String(meta.author || '').trim(),
+    title: (isPlausibleTitle(embedded) ? embedded : '') || filename,
+    author: isPlausibleTitle(author) ? author : '',
     size: file.size || 0,
     mimeType: file.type || '',
     path: `Local/${file.name}`,
@@ -108,6 +115,10 @@ export function removeLocalItem(items, id) {
 export const METADATA_WHOLE_FILE_LIMIT = 50 * 1024 * 1024
 export function metadataStrategy(format, size) {
   if (format === 'm4b' || format === 'm4a' || format === 'mp3') return 'audio-slice'
+  // CBZ parses via the ZIP64 range reader — tail + central
+  // directory + cover slice only, so a 2GB omnibus still gets
+  // ComicInfo/cover metadata at import.
+  if (format === 'cbz') return 'comic-slice'
   return (size || 0) <= METADATA_WHOLE_FILE_LIMIT ? 'whole' : 'skip'
 }
 
@@ -169,6 +180,11 @@ export async function extractLocalMetadata(file, format) {
       const { readAudioMetadata } = await import('./playerEngine.js')
       const m = await readAudioMetadata(file, file.name)
       meta = { title: m.title || '', author: m.author || '', series: '', coverBlob: m.coverBlob }
+    } else if (strategy === 'comic-slice') {
+      const { parseComic } = await import('./comic.js')
+      const m = await parseComic(file, file.name)
+      meta = { title: m.titleFromFilename ? '' : m.title, author: m.author || '',
+        series: m.series || '', coverBlob: dataUrlToBlob(m.coverDataUrl) }
     } else {
       // Whole-file parsers, bounded by METADATA_WHOLE_FILE_LIMIT.
       // The buffer is released as soon as this block exits.

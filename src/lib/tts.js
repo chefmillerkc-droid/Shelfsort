@@ -461,49 +461,132 @@ export function formatDownloadProgress(e) {
   return e.receivedBytes ? `Downloading… ${mb(e.receivedBytes)}` : 'Downloading…'
 }
 
+/**
+ * Absolute-deadline download guard (pure; tested).
+ *
+ * Casey sat at "Connecting…" indefinitely with a dead Cancel
+ * (2026-12-14). The old watchdog reset on ANY progress event, so
+ * repeated native "connecting" events (redirects, retry) kept
+ * pushing its deadline out. This guard only credits real progress:
+ *  - connecting: 30s total from start, connecting events never extend it
+ *  - download:   30s since receivedBytes last increased
+ *  - extract:    30s since extracted bytes last increased
+ * check(now) returns an Error to reject with, or null.
+ */
+export function createVoiceDownloadGuard({
+  startedAt = Date.now(),
+  connectingMs = 30_000,
+  stallMs = 30_000,
+} = {}) {
+  let phase = 'connecting'
+  let lastReceived = 0
+  let lastByteAt = null // first download byte not seen yet
+  let extractStartedAt = null
+  let lastExtracted = 0
+  let lastExtractAt = null
+  return {
+    note(e, now = Date.now()) {
+      if (!e?.phase) return
+      if (e.phase === 'download') {
+        phase = 'download'
+        const received = Number(e.receivedBytes || 0)
+        if (received > lastReceived) {
+          lastReceived = received
+          lastByteAt = now
+        } else if (lastByteAt === null) {
+          // Headers arrived (download phase, 0 bytes): the connecting
+          // deadline no longer applies, but bytes must start flowing.
+          lastByteAt = now
+        }
+      } else if (e.phase === 'extract') {
+        if (phase !== 'extract') {
+          phase = 'extract'
+          extractStartedAt = now
+          lastExtractAt = now
+        }
+        const extracted = Number(e.receivedBytes || 0)
+        if (extracted > lastExtracted) {
+          lastExtracted = extracted
+          lastExtractAt = now
+        }
+      }
+      // 'connecting' events deliberately credit nothing.
+    },
+    check(now = Date.now()) {
+      if (phase === 'connecting' && now - startedAt > connectingMs) {
+        return new Error(
+          'Voice download could not connect within 30 seconds. ' +
+          'Check your connection and tap Download to retry.',
+        )
+      }
+      if (phase === 'download' && lastByteAt !== null && now - lastByteAt > stallMs) {
+        return new Error(
+          'Voice download stalled — no data for 30 seconds. ' +
+          'Check your connection and tap Download to retry.',
+        )
+      }
+      if (phase === 'extract' && lastExtractAt !== null && now - lastExtractAt > stallMs) {
+        return new Error(
+          'Voice install stalled while extracting. Tap Download to retry.',
+        )
+      }
+      return null
+    },
+  }
+}
+
+// In-flight downloads by voiceId, so Cancel can reject the JS promise
+// immediately even if the native install call never resolves (blocked
+// socket reads can ignore disconnect()). UI state then resets at once;
+// native cleanup continues in the background.
+const activeDownloads = new Map()
+
 export async function downloadVoice(voiceId, onProgress) {
   const voice = getVoice(voiceId)
   if (!voice) throw new Error(`Unknown voice: ${voiceId}`)
   const plugin = await getNativePlugin()
+  const guard = createVoiceDownloadGuard()
   let handle = null
-  let lastProgressAt = Date.now()
   handle = await plugin.addListener('downloadProgress', (e) => {
     if (e.voiceId === voiceId) {
-      lastProgressAt = Date.now()
+      guard.note(e)
       onProgress?.(e)
     }
   })
-  // Watchdog: Casey sat at a silent 0% on 5G (2026-12-14). Native now
-  // reports connecting immediately and stall-times-out at 30s, but if
-  // no progress event arrives for 75s anyway, cancel and say so
-  // plainly instead of spinning forever.
   let watchdog = null
+  let rejectLocal = null
+  const localAbort = new Promise((_, reject) => { rejectLocal = reject })
+  const entry = { cancel: () => rejectLocal(new Error('Download cancelled.')) }
+  activeDownloads.set(voiceId, entry)
   const stalled = new Promise((_, reject) => {
     watchdog = setInterval(() => {
-      if (Date.now() - lastProgressAt > 75_000) {
+      const err = guard.check()
+      if (err) {
         clearInterval(watchdog)
         plugin.cancelInstallVoice?.({ voiceId }).catch(() => {})
-        reject(new Error(
-          'Voice download stalled — no data for over a minute. ' +
-          'Check your connection and tap Download to retry.',
-        ))
+        reject(err)
       }
-    }, 5_000)
+    }, 1_000)
   })
   try {
     const res = await Promise.race([
       plugin.installVoice({ voiceId, url: voice.url }),
       stalled,
+      localAbort,
     ])
     onProgress?.({ voiceId, phase: 'done', fraction: 1, ...res })
     return res
   } finally {
     if (watchdog) clearInterval(watchdog)
+    if (activeDownloads.get(voiceId) === entry) activeDownloads.delete(voiceId)
     await handle?.remove?.().catch(() => {})
   }
 }
 
 export async function cancelVoiceDownload(voiceId) {
+  // Reject the JS side first: the Download button must come back even
+  // if native is wedged in a socket read that ignores disconnect().
+  activeDownloads.get(voiceId)?.cancel()
   const plugin = await getNativePlugin()
   return plugin.cancelInstallVoice({ voiceId })
 }

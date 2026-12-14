@@ -53,6 +53,12 @@ class ShelfSortTtsPlugin : Plugin() {
     // voice install never blocks speech.
     private val synthExecutor = Executors.newSingleThreadExecutor()
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    // Downloads get a cached pool, NOT the single io thread: a wedged
+    // install must not queue listInstalled/delete/retry behind it
+    // (Casey: stuck Connecting + dead Cancel, 2026-12-14).
+    private val downloadExecutor = Executors.newCachedThreadPool()
+    private val installingVoiceIds =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
     @Volatile private var tts: OfflineTts? = null
     @Volatile private var loadedVoiceId: String? = null
@@ -193,7 +199,11 @@ class ShelfSortTtsPlugin : Plugin() {
             call.reject("installVoice needs voiceId and url")
             return
         }
-        ioExecutor.execute {
+        if (!installingVoiceIds.add(voiceId)) {
+            call.reject("Voice $voiceId is already downloading")
+            return
+        }
+        downloadExecutor.execute {
             try {
                 val dest = voiceDir(voiceId)
                 if (isInstalled(dest)) {
@@ -228,6 +238,8 @@ class ShelfSortTtsPlugin : Plugin() {
                     e.message ?: "Voice download failed (${e.javaClass.simpleName})",
                     e,
                 )
+            } finally {
+                installingVoiceIds.remove(voiceId)
             }
         }
     }

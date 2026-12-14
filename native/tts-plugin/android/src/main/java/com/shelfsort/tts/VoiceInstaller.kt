@@ -36,17 +36,56 @@ import java.util.concurrent.CancellationException
  */
 object VoiceInstaller {
 
-    @Volatile private var cancelVoiceId: String? = null
-    @Volatile private var activeConnection: HttpURLConnection? = null
+    // Cancel state is a set, never cleared at install start: Casey hit
+    // a dead Cancel (2026-12-14) partly because a cancel issued while
+    // the install was still queued was erased when install() began.
+    // The installing thread removes its own entry in finally.
+    private val cancelledVoiceIds =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+    private val connectionLock = Any()
+    private var activeConnection: HttpURLConnection? = null
+    private var activeVoiceId: String? = null
 
-    /** Abort an in-flight install for [voiceId] (no-op if none). */
+    /** Abort an in-flight (or queued) install for [voiceId]. */
     fun cancel(voiceId: String) {
-        cancelVoiceId = voiceId
-        try { activeConnection?.disconnect() } catch (_: Exception) { }
+        cancelledVoiceIds.add(voiceId)
+        val conn = synchronized(connectionLock) {
+            if (activeVoiceId == voiceId) activeConnection else null
+        }
+        // disconnect() from another thread: best effort — a blocked
+        // connect/read may still take until its timeout. The JS side
+        // no longer waits on this call to reset its UI.
+        try { conn?.disconnect() } catch (_: Exception) { }
     }
 
     private fun checkCancelled(voiceId: String) {
-        if (cancelVoiceId == voiceId) throw CancellationException("Download cancelled")
+        if (cancelledVoiceIds.contains(voiceId)) {
+            throw CancellationException("Download cancelled")
+        }
+    }
+
+    /** Register [conn] as active; if already cancelled, kill it now.
+     *  Closes the race where cancel() ran before a connection existed
+     *  and its disconnect() therefore missed. */
+    private fun registerConnection(voiceId: String, conn: HttpURLConnection) {
+        val alreadyCancelled = synchronized(connectionLock) {
+            activeConnection = conn
+            activeVoiceId = voiceId
+            cancelledVoiceIds.contains(voiceId)
+        }
+        if (alreadyCancelled) {
+            try { conn.disconnect() } catch (_: Exception) { }
+            throw CancellationException("Download cancelled")
+        }
+    }
+
+    private fun unregisterConnection(conn: HttpURLConnection) {
+        synchronized(connectionLock) {
+            if (activeConnection === conn) {
+                activeConnection = null
+                activeVoiceId = null
+            }
+        }
     }
 
     /**
@@ -61,13 +100,15 @@ object VoiceInstaller {
         voiceId: String,
         onProgress: (phase: String, received: Long, total: Long) -> Unit,
     ): Long {
-        if (cancelVoiceId == voiceId) cancelVoiceId = null
         voiceRoot.mkdirs()
         val tarball = File(voiceRoot, ".tmp-$voiceId.tar.bz2")
         val staging = File(voiceRoot, ".staging-$voiceId")
         val dest = File(voiceRoot, voiceId)
         try {
-            downloadWithRetry(url, tarball, voiceId, onProgress)
+            // Inside try so finally clears a queued-cancel flag;
+            // otherwise every later retry would self-cancel.
+            checkCancelled(voiceId)
+            download(url, tarball, voiceId, onProgress)
             staging.deleteRecursively()
             staging.mkdirs()
             extract(tarball, staging, voiceId, onProgress)
@@ -78,37 +119,8 @@ object VoiceInstaller {
         } finally {
             tarball.delete()
             staging.deleteRecursively()
-            if (cancelVoiceId == voiceId) cancelVoiceId = null
-            activeConnection = null
+            cancelledVoiceIds.remove(voiceId)
         }
-    }
-
-    private fun downloadWithRetry(
-        url: String,
-        dest: File,
-        voiceId: String,
-        onProgress: (String, Long, Long) -> Unit,
-    ) {
-        var lastError: IOException? = null
-        for (attempt in 1..2) {
-            try {
-                download(url, dest, voiceId, onProgress)
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: IOException) {
-                // Transient network failure (5G handoff, stall timeout):
-                // one clean retry from scratch, then surface the error.
-                lastError = e
-                dest.delete()
-                checkCancelled(voiceId)
-                if (attempt == 1) onProgress("connecting", 0, 0)
-            }
-        }
-        throw IOException(
-            "Voice download failed after retry: ${lastError?.message ?: "network error"}",
-            lastError,
-        )
     }
 
     private fun download(
@@ -123,13 +135,14 @@ object VoiceInstaller {
         while (true) {
             checkCancelled(voiceId)
             val conn = URL(current).openConnection() as HttpURLConnection
-            activeConnection = conn
             try {
+                registerConnection(voiceId, conn)
                 conn.instanceFollowRedirects = false
-                conn.connectTimeout = 20_000
-                // Stall timeout: 30s without a byte aborts (and retries
-                // once) instead of sitting at 0% forever on bad 5G.
-                conn.readTimeout = 30_000
+                conn.connectTimeout = 15_000
+                // Stall timeout: 20s without a byte aborts. No silent
+                // retry — it doubled the "Connecting…" hang Casey saw;
+                // the JS guard deadlines at 30s and offers tap-retry.
+                conn.readTimeout = 20_000
                 conn.setRequestProperty("User-Agent", "ShelfSort-TTS")
                 conn.setRequestProperty("Accept-Encoding", "identity")
                 val code = conn.responseCode
@@ -175,7 +188,7 @@ object VoiceInstaller {
                 return
             } finally {
                 try { conn.disconnect() } catch (_: Exception) { }
-                if (activeConnection === conn) activeConnection = null
+                unregisterConnection(conn)
             }
         }
     }
@@ -209,7 +222,15 @@ object VoiceInstaller {
                         outFile.mkdirs()
                     } else {
                         outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { out -> tar.copyTo(out) }
+                        FileOutputStream(outFile).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                checkCancelled(voiceId)
+                                val read = tar.read(buf)
+                                if (read < 0) break
+                                out.write(buf, 0, read)
+                            }
+                        }
                         extracted += entry.size
                         val now = System.currentTimeMillis()
                         if (now - lastReport >= 200) {

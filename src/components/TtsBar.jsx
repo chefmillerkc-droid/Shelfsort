@@ -122,19 +122,35 @@ export default function TtsBar({
     }
   }
 
+  const cancelledRef = useRef(new Set())
   const handleDownload = async (id) => {
     setError(null)
+    cancelledRef.current.delete(id)
     setDownloading((d) => ({ ...d, [id]: { phase: 'connecting' } }))
     try {
       await downloadVoice(id, (e) => {
-        setDownloading((d) => ({ ...d, [id]: e }))
+        if (!cancelledRef.current.has(id)) {
+          setDownloading((d) => ({ ...d, [id]: e }))
+        }
       })
       await refreshInstalled()
     } catch (err) {
-      setError(err?.message || 'Voice download failed.')
+      // A user cancel is not an error banner.
+      if (!cancelledRef.current.has(id)) {
+        setError(err?.message || 'Voice download failed.')
+      }
     } finally {
+      cancelledRef.current.delete(id)
       setDownloading((d) => { const n = { ...d }; delete n[id]; return n })
     }
+  }
+
+  const handleCancelDownload = (id) => {
+    // Reset the row immediately — never wait on the native call, which
+    // may be wedged in a socket read (Casey: dead Cancel, 2026-12-14).
+    cancelledRef.current.add(id)
+    setDownloading((d) => { const n = { ...d }; delete n[id]; return n })
+    cancelVoiceDownload(id).catch(() => {})
   }
 
   const handlePreview = async (id) => {
@@ -303,7 +319,7 @@ export default function TtsBar({
                           <span className="ss-tts-progress">{formatDownloadProgress(progress)}</span>
                           <button
                             type="button" className="ss-tts-chip ss-danger"
-                            onClick={() => cancelVoiceDownload(v.id).catch(() => {})}
+                            onClick={() => handleCancelDownload(v.id)}
                           >
                             Cancel
                           </button>

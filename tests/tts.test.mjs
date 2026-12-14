@@ -13,6 +13,7 @@ import {
   clampPitch,
   clampSpeed,
   createTtsEngine,
+  createVoiceDownloadGuard,
   downloadVoice,
   formatDownloadProgress,
   getBookTtsPrefs,
@@ -287,4 +288,37 @@ test('download progress label: phases and MB', () => {
     '50% · 32.0 MB / 64.0 MB',
   )
   assert.equal(formatDownloadProgress({ phase: 'download', receivedBytes: 0, totalBytes: 0 }), 'Downloading…')
+})
+
+
+test('download guard: connecting events never extend the 30s deadline', () => {
+  const g = createVoiceDownloadGuard({ startedAt: 0 })
+  // Redirect/retry chatter at 10s, 20s, 29s credits nothing.
+  g.note({ phase: 'connecting' }, 10_000)
+  g.note({ phase: 'connecting' }, 20_000)
+  g.note({ phase: 'connecting' }, 29_000)
+  assert.equal(g.check(29_999), null)
+  assert.match(g.check(30_001).message, /could not connect within 30 seconds/)
+})
+
+test('download guard: only increasing bytes reset the stall timer', () => {
+  const g = createVoiceDownloadGuard({ startedAt: 0 })
+  g.note({ phase: 'download', receivedBytes: 0, totalBytes: 100 }, 5_000)
+  g.note({ phase: 'download', receivedBytes: 50, totalBytes: 100 }, 20_000)
+  // Same byte count re-reported does not credit progress.
+  g.note({ phase: 'download', receivedBytes: 50, totalBytes: 100 }, 45_000)
+  assert.equal(g.check(49_999), null)
+  assert.match(g.check(50_001).message, /stalled/)
+  // Fresh bytes clear the stall.
+  g.note({ phase: 'download', receivedBytes: 60, totalBytes: 100 }, 50_500)
+  assert.equal(g.check(80_000), null)
+})
+
+test('download guard: extract progress credited, extract stall errors', () => {
+  const g = createVoiceDownloadGuard({ startedAt: 0 })
+  g.note({ phase: 'download', receivedBytes: 100, totalBytes: 100 }, 1_000)
+  g.note({ phase: 'extract', receivedBytes: 0 }, 2_000)
+  g.note({ phase: 'extract', receivedBytes: 500 }, 25_000)
+  assert.equal(g.check(54_999), null)
+  assert.match(g.check(55_001).message, /extracting/)
 })

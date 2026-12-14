@@ -132,13 +132,14 @@ test('metadataStrategy: audio always slice-based, whole-file parsers size-capped
   assert.equal(metadataStrategy('m4b', 2 * 1024 ** 3), 'audio-slice')
   assert.equal(metadataStrategy('mp3', 600 * 1024 ** 2), 'audio-slice')
   assert.equal(metadataStrategy('epub', 1024), 'whole')
-  assert.equal(metadataStrategy('cbz', METADATA_WHOLE_FILE_LIMIT), 'whole')
-  assert.equal(metadataStrategy('cbz', METADATA_WHOLE_FILE_LIMIT + 1), 'skip')
+  assert.equal(metadataStrategy('cbz', METADATA_WHOLE_FILE_LIMIT), 'comic-slice')
+  assert.equal(metadataStrategy('cbz', 2 * 1024 ** 3), 'comic-slice') // ZIP64 range reader
   assert.equal(metadataStrategy('pdf', 500 * 1024 ** 2), 'skip')
 })
 
-test('extractLocalMetadata: oversize comic skips whole-file read, never throws', async () => {
+test('extractLocalMetadata: oversize comic uses slice reads only, never throws', async () => {
   const huge = { name: 'Gambit.cbz', size: 2 * 1024 ** 3,
+    slice: () => new Blob([]),
     arrayBuffer: async () => { throw new Error('must not be read whole') } }
   assert.deepEqual(await extractLocalMetadata(huge, 'cbz'),
     { title: '', author: '', series: '', coverBlob: null })

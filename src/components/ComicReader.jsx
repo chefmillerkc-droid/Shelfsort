@@ -15,14 +15,13 @@
 // page (2 behind, 6 ahead — widened 2026-12-14 after Casey hit the
 // extraction spinner tapping through fast) is extracted to object
 // URLs; URLs outside that window are revoked.
-// The whole archive is never extracted. One honest caveat: the
-// existing lib/comic API takes the archive as a single ArrayBuffer
-// and getComicPageBlob re-opens the archive per page, so the
-// compressed bytes sit in RAM once and each CBR page turn re-opens
-// the libarchive worker (measured in tests/comic.test.mjs against a
-// real 287MB Spawn CBR). A streaming/range API in lib/comic would be
-// the fix if on-phone turns feel slow; this component already asks
-// for one page at a time, so it would not need to change.
+// The whole archive is never extracted or read whole: the Blob is
+// handed to lib/comic as-is and CBZ pages are slice-extracted via
+// the ZIP64 range reader (a 2.01GB CBZ failed here 2026-12-14 when
+// this component did blob.arrayBuffer() on the whole archive —
+// Chrome NotReadableError at ~2GB). CBR page turns still re-open
+// the libarchive worker per page (measured in tests/comic.test.mjs
+// against a real 287MB Spawn CBR).
 //
 // CBR bundling: lib/comic lazy-imports libarchive.js with Vite's
 // `?worker` suffix, so the worker chunk + .wasm are bundled from
@@ -264,7 +263,7 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
   const [panning, setPanning] = useState(false)
   const [, force] = useReducer((n) => n + 1, 0)
 
-  const bufferRef = useRef(null)
+  const sourceRef = useRef(null) // archive Blob, never read whole
   const cacheRef = useRef(new Map()) // index -> object URL (window: -2..+6)
   const panelsRef = useRef(new Map()) // index -> detected panel rects
   const detectingRef = useRef(new Set())
@@ -292,7 +291,7 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
     const gen = genRef.current
     inflightRef.current.add(idx)
     try {
-      const pageBlob = await getComicPageBlob(bufferRef.current, names[idx], filename)
+      const pageBlob = await getComicPageBlob(sourceRef.current, names[idx], filename)
       if (gen !== genRef.current) return
       cacheRef.current.set(idx, URL.createObjectURL(pageBlob))
       pruneCache()
@@ -318,10 +317,8 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
     ;(async () => {
       try {
         if (!blob) throw new Error('No file data')
-        const buffer = await blob.arrayBuffer()
-        if (cancelled) return
-        bufferRef.current = buffer
-        const meta = await parseComic(buffer, filename)
+        sourceRef.current = blob
+        const meta = await parseComic(blob, filename)
         if (cancelled || gen !== genRef.current) return
         const start = Math.min(Math.max(0, initialPage | 0), meta.pageNames.length - 1)
         setPageNames(meta.pageNames)
@@ -363,12 +360,12 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, page, pageCount])
 
-  // Revoke every URL and drop the archive buffer on unmount.
+  // Revoke every URL and drop the archive reference on unmount.
   useEffect(() => () => {
     genRef.current++
     for (const url of cacheRef.current.values()) URL.revokeObjectURL(url)
     cacheRef.current.clear()
-    bufferRef.current = null
+    sourceRef.current = null
   }, [])
 
   const goTo = useCallback((next, { haptic = false } = {}) => {

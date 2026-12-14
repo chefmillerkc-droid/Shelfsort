@@ -174,6 +174,23 @@ export async function signIn({ positionsSync = false, config = driveConfig } = {
 // interface (see header); without it the plugin rejects custom scopes
 // and that error is surfaced verbatim below.
 let nativeInitializedFor = null
+
+// Login options for the native plugin. style:'bottom' +
+// filterByAuthorizedAccounts:false are REQUIRED for Family Link
+// supervised accounts (Casey's account): plugin docs say supervised
+// accounts fail with NoCredential/[16] Account reauth failed when
+// authorized-account filtering applies, and filterByAuthorizedAccounts
+// only exists on the bottom style — the default 'standard' style left
+// it unset. autoSelectEnabled stays off so the picker always shows.
+export function nativeLoginOptions(config) {
+  return {
+    scopes: [...config.positionsScopes],
+    style: 'bottom',
+    filterByAuthorizedAccounts: false,
+    autoSelectEnabled: false,
+  }
+}
+
 async function signInNative(config) {
   let SocialLogin
   try {
@@ -194,7 +211,7 @@ async function signInNative(config) {
   try {
     ;({ result } = await SocialLogin.login({
       provider: 'google',
-      options: { scopes: [...config.positionsScopes] },
+      options: nativeLoginOptions(config),
     }))
   } catch (err) {
     throw new DriveError(

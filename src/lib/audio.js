@@ -76,6 +76,90 @@ function readString(dv, off, len) {
   return s
 }
 
+// --- Metadata text decoding / sanitizing ---------------------------
+// ilst 'data' boxes carry a type indicator: 1 = UTF-8, 2 = UTF-16
+// (usually BE with BOM). The old parser ignored it and decoded every
+// byte as Latin-1, so any non-ASCII UTF-8 title came out mojibake
+// ("—" -> "â€""). Decode by indicator; unknown indicators try UTF-8
+// first and fall back to Latin-1.
+const MOJIBAKE_RE = /â€|â[\u0080-\u00bf]|Ã[\u0080-\u00bf]|Â[\u0080-\u00bf\u00a0]|\ufffd/
+
+export function repairMojibake(s) {
+  const str = String(s || '')
+  if (!MOJIBAKE_RE.test(str)) return str
+  // Re-encode as Latin-1 bytes and decode as UTF-8; only accept the
+  // repair when it is valid UTF-8 and actually removes the markers.
+  const bytes = new Uint8Array(str.length)
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i)
+    if (c > 0xff) return str
+    bytes[i] = c
+  }
+  try {
+    const fixed = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return MOJIBAKE_RE.test(fixed) ? str : fixed
+  } catch { return str }
+}
+
+export function cleanMetaText(s) {
+  return repairMojibake(String(s || ''))
+    .replace(/^\ufeff/, '')
+    .replace(/\0/g, '')
+    .replace(/[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+// A ripper/poster credit stuffed into ©nam is not a title: social
+// handles, URLs, leftover mojibake/replacement chars, or a whole
+// description-length blob all mean "fall back to the filename".
+export function isPlausibleTitle(s) {
+  const t = cleanMetaText(s)
+  if (!t || t.length > 200) return false
+  if (MOJIBAKE_RE.test(t)) return false
+  if (/@[\w-]+\.[\w.-]+/.test(t)) return false // @handle.domain
+  if (/\b(?:bsky\.social|twitter\.com|x\.com|instagram\.com|facebook\.com|t\.me|discord\.gg)\b/i.test(t)) return false
+  if (/https?:\/\/|www\./i.test(t)) return false
+  return true
+}
+
+function decodeIlstText(bytes, typeIndicator) {
+  if (!bytes.length) return ''
+  let text = ''
+  try {
+    if (typeIndicator === 2) {
+      // UTF-16: honor BOM; iTunes writes BE when no BOM is present.
+      const label = (bytes[0] === 0xff && bytes[1] === 0xfe) ? 'utf-16le' : 'utf-16be'
+      text = new TextDecoder(label).decode(bytes)
+    } else if (typeIndicator === 1) {
+      text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+    } else {
+      // Unknown/reserved indicator: sniff UTF-16 NUL pattern, else
+      // strict UTF-8, else Latin-1 (legacy taggers).
+      const nulOdd = bytes.length > 3 && bytes[1] === 0 && bytes[3] === 0
+      const nulEven = bytes.length > 3 && bytes[0] === 0 && bytes[2] === 0
+      if (nulOdd || nulEven) {
+        text = new TextDecoder(nulOdd ? 'utf-16le' : 'utf-16be').decode(bytes)
+      } else {
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+        catch { text = [...bytes].map((b) => String.fromCharCode(b)).join('') }
+      }
+    }
+  } catch { text = '' }
+  return cleanMetaText(text)
+}
+
+// Filename -> display title, also dropping a trailing [ASIN] tag:
+// "God's Junk Drawer [B0FQPMSN8D].m4b" -> "God's Junk Drawer".
+export function filenameTitle(name) {
+  return String(name || '')
+    .replace(/\.(m4b|m4a|mp4|mp3)$/i, '')
+    .replace(/\s*\[[A-Z0-9]{10}\]\s*$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function parseChpl(dv, box, durationSec) {
   const data = box.dataStart
   const end = box.dataEnd
@@ -165,9 +249,15 @@ function parseIlst(dv, box) {
       const isize = readU32(dv, inner)
       const itype = String.fromCharCode(dv.getUint8(inner + 4), dv.getUint8(inner + 5), dv.getUint8(inner + 6), dv.getUint8(inner + 7))
       if (itype === 'data' && isize > 16) {
-        // data box: 4 size, 4 type, 4 type-indicator, 4 locale, then value
-        const value = readString(dv, inner + 16, isize - 16)
-        if (value) out[key] = value
+        // data box: 4 size, 4 type, 4 type-indicator, 4 locale, then value.
+        // Decode by the type indicator (1=UTF-8, 2=UTF-16) — never
+        // byte-per-char. Duplicate keys keep every value in order;
+        // selection below takes the first plausible one, so a junk
+        // first ©nam cannot shadow a real second one (or vice versa).
+        const typeIndicator = readU32(dv, inner + 8)
+        const bytes = new Uint8Array(dv.buffer, dv.byteOffset + inner + 16, isize - 16)
+        const value = decodeIlstText(bytes, typeIndicator)
+        if (value) (out[key] ||= []).push(value)
         break
       }
       if (isize < 8) break
@@ -213,8 +303,17 @@ export function parseAudio(arrayBuffer, fallbackName = 'Unknown audiobook') {
     } catch { coverDataUrl = '' }
   }
 
-  const title = meta['©nam'] || meta['nam'] || fallbackName.replace(/\.(m4b|m4a|mp4|mp3)$/i, '').replace(/[_-]+/g, ' ').trim()
-  const author = meta['©ART'] || meta['aART'] || ''
+  // Title only ever from ©nam/nam — never desc/ldes/©cmt (those are
+  // description/comment; a poster credit there is not the book).
+  // Implausible ©nam (social handle, mojibake, description-length)
+  // falls back to the filename title.
+  const pick = (keys, plausible = isPlausibleTitle) => {
+    for (const k of keys) for (const v of meta[k] || []) if (plausible(v)) return cleanMetaText(v)
+    return ''
+  }
+  const embeddedTitle = pick(['©nam', 'nam'])
+  const title = embeddedTitle || filenameTitle(fallbackName)
+  const author = pick(['©ART', 'aART', 'ART'])
   const chapters = []
   for (const box of boxes.filter((b) => b.type === 'chpl')) {
     const found = parseChpl(dv, box, durationSec)
@@ -228,14 +327,14 @@ export function parseAudio(arrayBuffer, fallbackName = 'Unknown audiobook') {
 
   return {
     title,
-    titleFromFilename: !(meta['©nam'] || meta['nam']),
+    titleFromFilename: !embeddedTitle,
     author,
-    album: meta['©alb'] || meta['alb'] || '',
+    album: pick(['©alb', 'alb']),
     creators: author ? [author] : [],
     language: '',
     publisher: '',
-    date: meta['©day'] || '',
-    description: meta['desc'] || meta['©cmt'] || '',
+    date: (meta['©day'] || [])[0] || '',
+    description: (meta['desc'] || meta['ldes'] || meta['©cmt'] || [])[0] || '',
     identifier: '',
     isbn: '',
     series: '',
@@ -309,10 +408,22 @@ export function parseMp3Tags(arrayBuffer, fallbackName = 'Unknown audiobook') {
       : ((bytes[pos + 4] << 24) | (bytes[pos + 5] << 16) | (bytes[pos + 6] << 8) | bytes[pos + 7])
     if (size <= 0 || pos + 10 + size > bytes.length) break
     if (['TIT2', 'TPE1', 'TALB'].includes(id)) {
-      const text = dec.decode(bytes.slice(pos + 11, pos + 10 + size)).replace(/\0/g, '').trim()
-      if (id === 'TIT2') out.title = text
-      if (id === 'TPE1') out.author = text
-      if (id === 'TALB') out.album = text
+      // First body byte is the encoding: 0 Latin-1, 1 UTF-16+BOM,
+      // 2 UTF-16BE, 3 UTF-8. Ignoring it mojibakes non-ASCII tags.
+      const enc = bytes[pos + 10]
+      const body = bytes.slice(pos + 11, pos + 10 + size)
+      let text = ''
+      try {
+        if (enc === 1) text = new TextDecoder(
+          (body[0] === 0xff && body[1] === 0xfe) ? 'utf-16le' : 'utf-16be').decode(body)
+        else if (enc === 2) text = new TextDecoder('utf-16be').decode(body)
+        else if (enc === 3) text = dec.decode(body)
+        else text = [...body].map((b) => String.fromCharCode(b)).join('')
+      } catch { text = '' }
+      text = cleanMetaText(text)
+      if (id === 'TIT2' && isPlausibleTitle(text)) out.title = text
+      if (id === 'TPE1' && isPlausibleTitle(text)) out.author = text
+      if (id === 'TALB' && isPlausibleTitle(text)) out.album = text
     } else if (id === 'APIC' && !out.coverDataUrl) {
       const img = locateApicImage(bytes, pos + 10, pos + 10 + size)
       if (img) {
@@ -324,8 +435,8 @@ export function parseMp3Tags(arrayBuffer, fallbackName = 'Unknown audiobook') {
     }
     pos += 10 + size
   }
-  if (!out.title) out.title = fallbackName.replace(/\.(mp3)$/i, '').replace(/[_-]+/g, ' ').trim()
-  out.titleFromFilename = !out.title || out.title === fallbackName.replace(/\.(mp3)$/i, '').replace(/[_-]+/g, ' ').trim()
+  out.titleFromFilename = !out.title
+  if (!out.title) out.title = filenameTitle(fallbackName)
   return out
 }
 
