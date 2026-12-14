@@ -158,3 +158,4 @@
 .ss-chapter-list button.ss-selected { color: var(--ss-accent); }
 .ss-chapter-name { overflow-wrap: anywhere; }
 .ss-chapter-time { color: var(--ss-grey); font-variant-numeric: tabular-nums; flex: none; }
+.ss-error-detail { display: block; margin-top: 4px; font-size: 11px; opacity: 0.75; word-break: break-word; }

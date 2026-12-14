@@ -275,9 +275,20 @@ export async function readAudioMetadata(blob, fallbackName = 'Unknown audiobook'
   }
 }
 
-/* ---------------- engine ---------------- */
 
-function normalizeSource(item, blobOrUri) {
+/* -------- source resolution (unit-tested) -------- */
+// Local imports arrive as File/Blob (often type '' or a generic type
+// for .m4a/.m4b on Android); Drive cache gives a Blob; native store
+// gives a file URI. Resolve all shapes, and give MP4-family audio an
+// explicit audio/mp4 type so the WebView <audio> element accepts it.
+export function audioMimeFor(name = '', type = '') {
+  const ext = String(name).split('.').pop().toLowerCase()
+  if (ext === 'mp3') return 'audio/mpeg'
+  if (ext === 'm4a' || ext === 'm4b' || ext === 'mp4' || ext === 'aac') return 'audio/mp4'
+  if (type && type.startsWith('audio/')) return type === 'audio/x-m4a' ? 'audio/mp4' : type
+  return ''
+}
+export function resolveAudioSource(item = {}, blobOrUri) {
   let blob = null
   let uri = null
   if (blobOrUri && typeof blobOrUri === 'object' && typeof blobOrUri.slice === 'function') blob = blobOrUri
@@ -287,8 +298,29 @@ function normalizeSource(item, blobOrUri) {
     if (blobOrUri.uri) uri = blobOrUri.uri
   }
   if (!uri && item && item.audioFileUri) uri = item.audioFileUri
-  return { blob, uri }
+  const name = (item && (item.name || item.title)) || (blob && blob.name) || ''
+  const mime = audioMimeFor(name, blob && blob.type)
+  // Re-wrap (no byte copy — Blob parts are referenced) when the type
+  // is missing/generic, e.g. Android file picker .m4a with type ''.
+  if (blob && mime && blob.type !== mime && typeof Blob !== 'undefined') {
+    try { blob = new Blob([blob], { type: mime }) } catch { /* keep original */ }
+  }
+  return { blob, uri, mime, name }
 }
+export function describePlaybackError(err) {
+  if (!err) return ''
+  const parts = []
+  if (typeof err === 'object') {
+    if (err.code != null) parts.push(`code ${err.code}`)
+    if (err.message) parts.push(String(err.message))
+    else if (err.name) parts.push(String(err.name))
+    if (!parts.length) { try { parts.push(JSON.stringify(err).slice(0, 200)) } catch { /* ignore */ } }
+  } else parts.push(String(err))
+  return parts.join(' — ').slice(0, 300)
+}
+
+/* ---------------- engine ---------------- */
+
 
 export function createPlayerEngine(opts = {}) {
   const {
@@ -296,14 +328,14 @@ export function createPlayerEngine(opts = {}) {
     epubChapters = null,
     onPosition, onChapterChange, onState,
   } = opts
-  const { blob, uri } = normalizeSource(item, opts.blobOrUri)
+  const { blob, uri } = resolveAudioSource(item, opts.blobOrUri ?? opts.blob)
   const title = item.title || item.name || 'Audiobook'
   const author = item.author || ''
 
   const state = {
     mode: 'loading', // 'native' | 'html' | 'loading' | 'error'
     playing: false,
-    position: Math.max(0, initialPosition || 0),
+    position: Number.isFinite(initialPosition) ? Math.max(0, initialPosition) : 0,
     duration: 0,
     rate: 1,
     title, author, coverUrl: coverUrl || item.coverUrl || '',
@@ -314,6 +346,7 @@ export function createPlayerEngine(opts = {}) {
     epubChapter: null,
     sleep: null, // { option, target, remainingSec }
     error: '',
+    errorDetail: '',
     recovered: false,
   }
   let controller = null // native controller from nativeAudio, or html shim below
@@ -484,9 +517,9 @@ export function createPlayerEngine(opts = {}) {
     state.mode = 'error'
     state.playing = false
     state.error = 'Playback hit a problem with this file. Your place is saved — try Play again, or re-download the book.'
+    state.errorDetail = describePlaybackError(err)
     savePosition(true)
     emit()
-    void err
   }
 
   async function reloadAtPosition() {
@@ -548,7 +581,7 @@ export function createPlayerEngine(opts = {}) {
     subscribe(fn) { listeners.add(fn); fn({ ...state }); return () => listeners.delete(fn) },
     async play() {
       if (!controller) await engine.ready
-      state.error = ''
+      state.error = ''; state.errorDetail = ''
       try { await controller.play() } catch (e) { await handleError(e) }
     },
     async pause() { if (controller) { try { await controller.pause() } catch { /* ignore */ } } savePosition(true) },
@@ -570,7 +603,7 @@ export function createPlayerEngine(opts = {}) {
     setSleep(option) { return armSleep(option) },
     async retry() {
       recoveredOnce = false
-      state.error = ''
+      state.error = ''; state.errorDetail = ''
       state.mode = 'loading'
       emit()
       try { await reloadAtPosition(); await engine.play() } catch (e) { await handleError(e) }
@@ -618,6 +651,7 @@ export function createPlayerEngine(opts = {}) {
     } catch (e) {
       state.mode = 'error'
       state.error = e && e.message ? e.message : 'Could not start playback for this file.'
+      state.errorDetail = describePlaybackError(e)
       emit()
     }
     return { ...state }

@@ -104,7 +104,7 @@ export default function App() {
     } catch (e) { setErr(String(e.message || e)) } finally { setBusy('') }
   }
 
-  const readable = useMemo(() => items.filter((i) => ['epub', 'pdf', 'cbz', 'cbr', 'm4b', 'mp3'].includes(i.format)), [items])
+  const readable = useMemo(() => items.filter((i) => ['epub', 'pdf', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a'].includes(i.format)), [items])
   const tree = useMemo(() => buildShelfTree(readable), [readable])
   const tabs = useMemo(() => tree.filter((n) => n.count > 0).map((n) => n.name), [tree])
   useEffect(() => { if (tabs.length && !tabs.includes(tab)) setTab(tabs[0]) }, [tabs, tab])
@@ -167,7 +167,7 @@ export default function App() {
   async function openLocalFile(file) {
     if (!file) return
     const ext = (file.name.split('.').pop() || '').toLowerCase()
-    const format = { epub: 'epub', pdf: 'pdf', cbz: 'cbz', cbr: 'cbr', m4b: 'm4b', mp3: 'mp3' }[ext]
+    const format = { epub: 'epub', pdf: 'pdf', cbz: 'cbz', cbr: 'cbr', m4b: 'm4b', mp3: 'mp3', m4a: 'm4a' }[ext]
     if (!format) { setErr(`Unsupported file: ${file.name}`); return }
     const item = { id: `local:${file.name}:${file.size}`, name: file.name,
       title: file.name.replace(/\.[^.]+$/, ''), author: '', size: file.size,
@@ -194,14 +194,17 @@ export default function App() {
       readAlong={open.pair ? { label: 'Read along', onOpen: () => openItem(open.pair) } : undefined} />
     if (open.kind === 'comic') return <ComicReader {...common} initialPage={pos.page || 0} />
     if (open.kind === 'pdf') return <PdfReader {...common} initialPage={pos.page || 0} />
-    return <Player key={open.item.id} {...common} initialPosition={pos} coverUrl={open.item.coverUrl} />
+    return <Player key={open.item.id} item={open.item} blobOrUri={open.blob} onClose={common.onClose}
+      initialPosition={pos.positionSec ?? pos.position ?? 0} coverUrl={open.item.coverUrl}
+      onPosition={(positionSec, durationSec) => savePosition(open.item.id,
+        { positionSec, durationSec, percent: durationSec ? positionSec / durationSec * 100 : 0 })} />
   }
 
   const grid = (list) => (
     <div className="grid">
       {list.map((item) => (
         <button key={item.id} className="bookcard" onClick={() => setDetail(item)}>
-          <Cover item={item} square={['m4b', 'mp3'].includes(item.format)}
+          <Cover item={item} square={['m4b', 'mp3', 'm4a'].includes(item.format)}
             cached={cachedIds.has(item.id)} pinned={pinnedIds.has(item.id)} />
           <div className="t">{item.title}</div>
           <div className="a">{item.author || item.seriesPath[item.seriesPath.length - 1] || item.format.toUpperCase()}</div>
@@ -311,7 +314,7 @@ export default function App() {
           <div className="setrow"><div><div>Open a local file</div>
             <div className="d">Test the reader, comics, or player with a file on this device.</div></div>
             <button className="btn ghost" onClick={() => fileRef.current?.click()}>Open</button>
-            <input ref={fileRef} type="file" hidden accept=".epub,.pdf,.cbz,.cbr,.m4b,.mp3"
+            <input ref={fileRef} type="file" hidden accept=".epub,.pdf,.cbz,.cbr,.m4b,.mp3,.m4a"
               onChange={(e) => openLocalFile(e.target.files[0])} />
           </div>
           <div className="setrow"><div><div>ShelfSort 0.8</div>
@@ -322,7 +325,7 @@ export default function App() {
       {detail && (
         <div className="sheetwrap" onClick={() => setDetail(null)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <Cover item={detail} square={['m4b', 'mp3'].includes(detail.format)}
+            <Cover item={detail} square={['m4b', 'mp3', 'm4a'].includes(detail.format)}
               cached={cachedIds.has(detail.id)} pinned={pinnedIds.has(detail.id)} />
             <h2>{detail.title}</h2>
             <div className="sub">{detail.author || detail.seriesPath.join(' · ')}</div>
@@ -331,11 +334,11 @@ export default function App() {
               {cachedIds.has(detail.id) ? ' · downloaded' : ''}</div>
             <div className="btnrow">
               <button className="btn" onClick={() => openItem(detail)}>
-                {['m4b', 'mp3'].includes(detail.format) ? '▶ Listen' : 'Read'}
+                {['m4b', 'mp3', 'm4a'].includes(detail.format) ? '▶ Listen' : 'Read'}
               </button>
               {findReadAlongFor(detail, readable) && (
                 <button className="btn ghost" onClick={() => openItem(findReadAlongFor(detail, readable))}>
-                  {['m4b', 'mp3'].includes(detail.format) ? 'Read along (EPUB)' : 'Listen (read-along)'}
+                  {['m4b', 'mp3', 'm4a'].includes(detail.format) ? 'Read along (EPUB)' : 'Listen (read-along)'}
                 </button>
               )}
               <button className="btn ghost" onClick={() => togglePin(detail)}>

@@ -33,7 +33,7 @@ const PATHS = {
 }
 
 export default function Player({
-  item, blobOrUri, coverUrl, initialPosition = 0,
+  item, blobOrUri, blob, coverUrl, initialPosition = 0,
   onPosition, onClose, epubChapters, onChapterChange,
 }) {
   const engineRef = useRef(null)
@@ -46,7 +46,10 @@ export default function Player({
 
   useEffect(() => {
     const engine = createPlayerEngine({
-      item, blobOrUri, coverUrl, initialPosition, epubChapters,
+      item, blobOrUri: blobOrUri ?? blob, coverUrl,
+      initialPosition: typeof initialPosition === 'object' && initialPosition !== null
+        ? (initialPosition.positionSec ?? initialPosition.position ?? 0) : initialPosition,
+      epubChapters,
       onPosition: (pos, dur) => callbacksRef.current.onPosition && callbacksRef.current.onPosition(pos, dur),
       onChapterChange: (epubCh, audioCh, idx) => callbacksRef.current.onChapterChange
         && callbacksRef.current.onChapterChange(epubCh, audioCh, idx),
@@ -115,7 +118,7 @@ export default function Player({
 
       {s.error && (
         <div className="ss-error" role="alert">
-          <span>{s.error}</span>
+          <span>{s.error}{s.errorDetail ? <small className="ss-error-detail">{s.errorDetail}</small> : null}</span>
           <button onClick={() => engine().retry()}>Retry</button>
         </div>
       )}
