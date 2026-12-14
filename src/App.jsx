@@ -14,6 +14,9 @@ import {
   loadLocalItems, saveLocalItems, upsertLocalItem, removeLocalItem,
   extractLocalMetadata,
 } from './lib/localLibrary.js'
+import {
+  runNetworkProbes, loadCapacitorHttp, formatProbeReport,
+} from './lib/networkDiag.js'
 
 const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : 'dev'
 const POS_KEY = 'shelfsort-positions-v1'
@@ -129,6 +132,8 @@ export default function App() {
   const [cacheUsage, setCacheUsage] = useState(null)
   const [busy, setBusy] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(null)
+  const [netTest, setNetTest] = useState(null) // {running, lines[], report}
+  const netTestRef = useRef(false)
   const fileRef = useRef(null)
   const signInRef = useRef(false)
 
@@ -172,6 +177,34 @@ export default function App() {
       setMode('drive'); setFolder(null)
       try { const p = await drive.readPositions(); if (p?.positions) setPositions((prev) => drive.mergePositions(p.positions, prev)) } catch { /* local only */ }
     } catch (e) { setErr(String(e.message || e)) } finally { signInRef.current = false; setBusy('') }
+  }
+
+  // Network diagnostic (Settings): five sequential probes splitting
+  // app-network vs voice-source vs stack. Lines appear as each probe
+  // settles; final report is copyable verbatim.
+  const runNetworkTest = async () => {
+    if (netTestRef.current) return
+    netTestRef.current = true
+    const startedAt = Date.now()
+    setNetTest({ running: true, lines: [], report: '' })
+    try {
+      const capacitorHttp = await loadCapacitorHttp()
+      const lines = await runNetworkProbes({
+        capacitorHttp,
+        onLine: (line) => setNetTest((prev) => ({
+          running: true, lines: [...(prev?.lines || []), line], report: '',
+        })),
+      })
+      setNetTest({
+        running: false, lines,
+        report: formatProbeReport(lines, { startedAt }),
+      })
+    } catch (e) {
+      setNetTest({
+        running: false, lines: [],
+        report: `ShelfSort network test failed to start: ${e?.name || 'Error'}: ${e?.message || e}`,
+      })
+    } finally { netTestRef.current = false }
   }
 
   const readable = useMemo(() => items.filter((i) => ['epub', 'pdf', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a'].includes(i.format)), [items])
@@ -495,6 +528,31 @@ export default function App() {
             <button className="btn ghost" onClick={() => fileRef.current?.click()}>Import</button>
             <input ref={fileRef} type="file" hidden multiple accept={LOCAL_ACCEPT}
               onChange={(e) => { importLocalFiles(e.target.files); e.target.value = '' }} />
+          </div>
+          <div className="setrow"><div style={{ flex: 1 }}><div>Network test</div>
+            <div className="d">Five probes, up to 10 seconds each: native HTTP and WebView fetch against example.com, the Cori voice file, and Google. Shows whether the app can reach any network, only the voice source fails, or only one stack is broken.</div>
+            {netTest && (
+              <div style={{ marginTop: 8 }}>
+                {netTest.lines.map((line) => (
+                  <div key={line} className="d" style={{ fontFamily: 'monospace', wordBreak: 'break-word' }}>{line}</div>
+                ))}
+                {netTest.running && <div className="d">Running probe {netTest.lines.length + 1} of 5…</div>}
+                {netTest.report && (
+                  <>
+                    <textarea readOnly value={netTest.report} rows={7}
+                      style={{ width: '100%', marginTop: 8, fontFamily: 'monospace', fontSize: 12 }}
+                      onFocus={(e) => e.target.select()} />
+                    <button className="btn ghost" style={{ marginTop: 6 }} onClick={async () => {
+                      try { await navigator.clipboard.writeText(netTest.report); setNotice('Network test results copied.') }
+                      catch { setNotice('Copy failed — long-press the text above to copy it.') }
+                    }}>Copy results</button>
+                  </>
+                )}
+              </div>
+            )}</div>
+            <button className="btn ghost" onClick={runNetworkTest} disabled={Boolean(netTest?.running)}>
+              {netTest?.running ? 'Testing…' : 'Test network'}
+            </button>
           </div>
           <div className="setrow"><div><div>ShelfSort 0.8 · build {BUILD_STAMP}</div>
             <div className="d">Drive-native. Simple and functional.</div></div></div>
