@@ -244,11 +244,19 @@ export function panelTransform(rect, stage, image, margin = 0.04) {
       stage.width / 2 - edge - (rect.x + rect.w - 0.5) * dw * scale, dw * scale, stage.width)
     if (Math.abs(fromX - toX) > 24) {
       const cropFraction = 1 - stage.width / (pw * scale)
+      // Reading pace (Casey 2026-12-14: pan was faster than he
+      // could read): ~0.18 screen-widths/sec of travel, clamped
+      // to 5-8s, with a brief hold at each end so the first and
+      // last balloons get read at rest.
+      const travelScreens = Math.abs(fromX - toX) / stage.width
       pan = {
         fromX,
         toX,
         cropFraction,
-        durationMs: Math.round(Math.min(4000, Math.max(2500, 2200 + cropFraction * 2600))),
+        travelScreens,
+        holdStartMs: 600,
+        holdEndMs: 600,
+        durationMs: Math.round(Math.min(8000, Math.max(5000, (travelScreens / 0.18) * 1000))),
       }
       x = fromX
     }

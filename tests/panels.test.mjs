@@ -142,7 +142,12 @@ test('panelTransform frames+zooms a full-width tier and pans it', () => {
   assert.ok(t.pan, 'wide tier pans')
   assert.ok(t.pan.fromX > t.pan.toX, 'pan moves view rightward')
   assert.equal(t.x, t.pan.fromX, 'starts at left edge of panel')
-  assert.ok(t.pan.durationMs >= 2500 && t.pan.durationMs <= 4000)
+  // Reading pace: 5-8s travel at ~0.18 screen-widths/sec,
+  // plus a hold at each end.
+  assert.ok(t.pan.durationMs >= 5000 && t.pan.durationMs <= 8000)
+  assert.ok(Math.abs(t.pan.durationMs - Math.min(8000, Math.max(5000, (t.pan.travelScreens / 0.18) * 1000))) <= 1)
+  assert.equal(t.pan.holdStartMs, 600)
+  assert.equal(t.pan.holdEndMs, 600)
   assert.ok(t.pan.cropFraction > 0.2 && t.pan.cropFraction < 0.8)
   // Scaled page covers the stage width: no grey void at edges.
   assert.ok(t.dw * t.scale >= stage.width)

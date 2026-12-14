@@ -496,7 +496,10 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
     if (typeof window !== 'undefined'
       && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return undefined
     let raf = 0
-    // Let the 0.45s frame-zoom settle before panning.
+    let endTimer = 0
+    // Let the 0.45s frame-zoom settle, then hold at the panel's
+    // left edge so the first balloons read at rest before the
+    // slow reading-pace pan begins.
     const timer = setTimeout(() => {
       setPanning(true)
       const start = performance.now()
@@ -505,11 +508,18 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
         const eased = k < 0.5 ? 2 * k * k : 1 - ((-2 * k + 2) ** 2) / 2
         applyExternal({ scale: t.scale, x: t.pan.fromX + (t.pan.toX - t.pan.fromX) * eased, y: t.y })
         if (k < 1) raf = requestAnimationFrame(step)
-        else setPanning(false)
+        else {
+          // Hold at the right edge before settling (tap still
+          // advances instantly via effect cleanup).
+          endTimer = setTimeout(() => setPanning(false), t.pan.holdEndMs || 0)
+        }
       }
       raf = requestAnimationFrame(step)
-    }, 500)
-    return () => { clearTimeout(timer); cancelAnimationFrame(raf); setPanning(false) }
+    }, 500 + (t.pan.holdStartMs || 0))
+    return () => {
+      clearTimeout(timer); clearTimeout(endTimer)
+      cancelAnimationFrame(raf); setPanning(false)
+    }
   }, [guided, panel, stageSize, imgInfo, page, applyExternal])
 
   useEffect(() => {

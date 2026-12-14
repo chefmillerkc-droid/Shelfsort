@@ -9,6 +9,11 @@ import Player from './components/Player.jsx'
 import { loadDemoCatalog, buildCatalog, buildShelfTree, searchItems, findReadAlongFor } from './lib/catalogDrive.js'
 import * as drive from './lib/drive.js'
 import * as cache from './lib/cache.js'
+import {
+  LOCAL_ACCEPT, formatForFile, localCoverId, makeLocalItem,
+  loadLocalItems, saveLocalItems, upsertLocalItem, removeLocalItem,
+  extractLocalMetadata,
+} from './lib/localLibrary.js'
 
 const POS_KEY = 'shelfsort-positions-v1'
 const loadPositions = () => { try { return JSON.parse(localStorage.getItem(POS_KEY) || '{}') } catch { return {} } }
@@ -48,7 +53,10 @@ function loadCoverUrl(coverItem) {
     const run = async () => {
       coverActive++
       try {
-        const entry = await cache.ensure(coverItem, drive.driveFetchFn)
+        const entry = await cache.ensure(coverItem,
+          String(coverItem.id).startsWith('local-cover:')
+            ? async () => { throw new Error('local cover not in cache') }
+            : drive.driveFetchFn)
         const blob = entry?.blob || (entry instanceof Blob ? entry : null)
         const url = blob ? URL.createObjectURL(blob) : null
         if (url) coverUrlCache.set(coverItem.id, url)
@@ -99,7 +107,13 @@ function Cover({ item, square, cached, pinned, coverItem, canFetchCover }) {
 }
 
 export default function App() {
-  const [items, setItems] = useState([])
+  const [catalogItems, setCatalogItems] = useState([])
+  const [localItems, setLocalItems] = useState(() => loadLocalItems())
+  const [notice, setNotice] = useState('')
+  const items = useMemo(() => {
+    const localIds = new Set(localItems.map((i) => i.id))
+    return [...localItems, ...catalogItems.filter((i) => !localIds.has(i.id))]
+  }, [localItems, catalogItems])
   const [mode, setMode] = useState('loading') // loading|demo|drive|error
   const [err, setErr] = useState('')
   const [nav, setNav] = useState('home') // home|library|shelves|settings
@@ -113,6 +127,7 @@ export default function App() {
   const [pinnedIds, setPinnedIds] = useState(new Set())
   const [cacheUsage, setCacheUsage] = useState(null)
   const [busy, setBusy] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(null)
   const fileRef = useRef(null)
 
   const refreshCache = async () => {
@@ -127,7 +142,7 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        setItems(await loadDemoCatalog())
+        setCatalogItems(await loadDemoCatalog())
         setMode('demo')
       } catch (e) { setErr(String(e.message || e)); setMode('error') }
       refreshCache()
@@ -149,18 +164,23 @@ export default function App() {
       await drive.signIn()
       setBusy('Indexing your Drive library…')
       const raw = await drive.indexDrive({ onProgress: (n) => setBusy(`Indexing your Drive library… ${n} files`) })
-      setItems(buildCatalog(raw))
+      setCatalogItems(buildCatalog(raw))
       setMode('drive'); setFolder(null)
       try { const p = await drive.readPositions(); if (p?.positions) setPositions((prev) => drive.mergePositions(p.positions, prev)) } catch { /* local only */ }
     } catch (e) { setErr(String(e.message || e)) } finally { setBusy('') }
   }
 
   const readable = useMemo(() => items.filter((i) => ['epub', 'pdf', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a'].includes(i.format)), [items])
-  const coverById = useMemo(() => new Map(
-    items.filter((i) => i.format === 'cover').map((i) => [i.id, i])), [items])
+  const coverById = useMemo(() => {
+    const map = new Map(items.filter((i) => i.format === 'cover').map((i) => [i.id, i]))
+    for (const i of localItems) {
+      if (i.coverId) map.set(i.coverId, { id: i.coverId, name: `${i.title} cover`, format: 'cover' })
+    }
+    return map
+  }, [items, localItems])
   const coverProps = (item) => ({
     coverItem: item?.coverId ? coverById.get(item.coverId) || null : null,
-    canFetchCover: mode === 'drive',
+    canFetchCover: mode === 'drive' || String(item?.coverId || '').startsWith('local-cover:'),
   })
   const tree = useMemo(() => buildShelfTree(readable), [readable])
   const tabs = useMemo(() => tree.filter((n) => n.count > 0).map((n) => n.name), [tree])
@@ -201,14 +221,20 @@ export default function App() {
     setErr('')
     let blob = localBlob
     if (!blob) {
-      if (mode !== 'drive' && !cachedIds.has(item.id)) {
+      const isLocal = item.source === 'local'
+      if (!isLocal && mode !== 'drive' && !cachedIds.has(item.id)) {
         setErr('Demo catalog: sign in with Google to download and open this from your Drive.')
         return
       }
       try {
-        setBusy(`Downloading ${item.title}…`)
-        blob = await cache.ensure(item, drive.driveFetchFn,
+        setBusy(isLocal ? `Opening ${item.title}…` : `Downloading ${item.title}…`)
+        const entry = await cache.ensure(item,
+          isLocal
+            ? async () => { throw new Error('This local file is no longer in app storage — import it again from Settings.') }
+            : drive.driveFetchFn,
           ({ loaded, total }) => setBusy(`Downloading ${item.title}… ${total ? Math.round(loaded / total * 100) + '%' : fmtSize(loaded)}`))
+        blob = entry?.blob || (entry instanceof Blob ? entry : null) || await cache.getCachedBlob(item.id)
+        if (!blob) throw new Error(`Could not load ${item.title} from storage.`)
         await refreshCache()
       } catch (e) { setErr(String(e.message || e)); setBusy(''); return }
       setBusy('')
@@ -221,7 +247,7 @@ export default function App() {
     // wins; the catalog/Drive cover is next. Resolve it now so the
     // player has it even when the file has no embedded cover.
     let itemWithCover = item
-    if (kind === 'audio' && !item.coverUrl && item.coverId && mode === 'drive') {
+    if (kind === 'audio' && !item.coverUrl && item.coverId && (mode === 'drive' || item.source === 'local')) {
       const url = await loadCoverUrl(coverById.get(item.coverId)).catch(() => null)
       if (url) itemWithCover = { ...item, coverUrl: url }
     }
@@ -229,15 +255,83 @@ export default function App() {
     setOpen({ item: itemWithCover, blob, kind, pair })
   }
 
-  async function openLocalFile(file) {
-    if (!file) return
-    const ext = (file.name.split('.').pop() || '').toLowerCase()
-    const format = { epub: 'epub', pdf: 'pdf', cbz: 'cbz', cbr: 'cbr', m4b: 'm4b', mp3: 'mp3', m4a: 'm4a' }[ext]
-    if (!format) { setErr(`Unsupported file: ${file.name}`); return }
-    const item = { id: `local:${file.name}:${file.size}`, name: file.name,
-      title: file.name.replace(/\.[^.]+$/, ''), author: '', size: file.size,
-      format, shelf: 'Local', seriesPath: [], path: file.name }
-    openItem(item, file)
+  // Import local files into the persistent Local shelf: bytes into
+  // the pinned cache, metadata into localStorage. Any failure rolls
+  // back so no partial entry is left behind.
+  async function importLocalFiles(fileList) {
+    const files = [...(fileList || [])].filter(Boolean)
+    if (!files.length) return
+    setErr(''); setNotice('')
+    let current = localItems
+    const imported = []
+    for (const file of files) {
+      const format = formatForFile(file.name)
+      if (!format) { setErr(`Unsupported file: ${file.name}`); continue }
+      let storedBook = false
+      let storedCover = false
+      let item = null
+      try {
+        setBusy(`Importing ${file.name} (${fmtSize(file.size)}) — reading metadata…`)
+        const meta = await extractLocalMetadata(file, format)
+        item = makeLocalItem(file, { ...meta, hasCover: Boolean(meta.coverBlob) })
+        const wasPresent = current.some((i) => i.id === item.id)
+        setBusy(`Importing ${file.name} (${fmtSize(file.size)}) — saving to your Local shelf…`)
+        await cache.storeCached(item, file, { pinned: true })
+        storedBook = true
+        if (meta.coverBlob) {
+          try {
+            await cache.storeCached(
+              { id: localCoverId(item.id), name: `${item.title} cover`, format: 'cover' },
+              meta.coverBlob, { pinned: true })
+            storedCover = true
+          } catch { item = { ...item, coverId: null } } // cover is optional
+        }
+        const { items: next, replaced } = upsertLocalItem(current, item)
+        saveLocalItems(next) // throws -> rollback below
+        current = next
+        imported.push({ item: next.find((i) => i.id === item.id), file, replaced: replaced || wasPresent })
+      } catch (e) {
+        if (item && storedCover) await cache.removeCached(localCoverId(item.id)).catch(() => {})
+        if (item && storedBook && !current.some((i) => i.id === item.id)) {
+          await cache.removeCached(item.id).catch(() => {})
+        }
+        setErr(`Import failed for ${file.name}: ${String(e.message || e)}`)
+      }
+    }
+    setBusy('')
+    setLocalItems(current)
+    await refreshCache()
+    if (imported.length) {
+      const names = imported.map(({ item, replaced }) =>
+        `${item.title}${replaced ? ' (replaced existing copy)' : ''}`).join(', ')
+      setNotice(`Saved to your Local shelf: ${names}. It stays in your library, pinned so it is never evicted.`)
+      setTab('Local'); setFolder(null)
+      if (imported.length === 1) {
+        // Open it now, same as before — it is in the library either way.
+        await openItem(imported[0].item, imported[0].file)
+      } else {
+        setNav('shelves')
+      }
+    }
+  }
+
+  async function deleteLocalItem(item) {
+    try {
+      const next = removeLocalItem(localItems, item.id)
+      saveLocalItems(next)
+      setLocalItems(next)
+      await cache.removeCached(item.id).catch(() => {})
+      if (item.coverId) await cache.removeCached(item.coverId).catch(() => {})
+      setPositions((prev) => {
+        const copy = { ...prev }
+        delete copy[item.id]
+        try { localStorage.setItem(POS_KEY, JSON.stringify(copy)) } catch { /* full */ }
+        return copy
+      })
+      setDetail(null)
+      setNotice(`Removed “${item.title}” from your Local shelf and freed ${fmtSize(item.size)}.`)
+      await refreshCache()
+    } catch (e) { setErr(String(e.message || e)) }
   }
 
   const togglePin = async (item) => {
@@ -268,7 +362,7 @@ export default function App() {
   const grid = (list) => (
     <div className="grid">
       {list.map((item) => (
-        <button key={item.id} className="bookcard" onClick={() => setDetail(item)}>
+        <button key={item.id} className="bookcard" onClick={() => { setDetail(item); setConfirmDelete(null) }}>
           <Cover item={item} {...coverProps(item)} square={['m4b', 'mp3', 'm4a'].includes(item.format)}
             cached={cachedIds.has(item.id)} pinned={pinnedIds.has(item.id)} />
           <div className="t">{item.title}</div>
@@ -303,6 +397,7 @@ export default function App() {
           {' '}<button onClick={signIn}>Sign in with Google</button> to download and read.</div>
       )}
       {busy ? <div className="banner">{busy}</div> : null}
+      {notice ? <div className="banner">{notice} <button onClick={() => setNotice('')}>OK</button></div> : null}
       {err ? <div className="banner err">{err}</div> : null}
       {mode === 'loading' ? <div className="spinner" /> : null}
 
@@ -374,13 +469,14 @@ export default function App() {
           <div className="setrow"><div style={{ flex: 1 }}><div>Cache</div>
             <div className="d">{cacheUsage ? `${fmtSize(cacheUsage.bytes)} of ${fmtSize(cacheUsage.capBytes)} used · ${cachedIds.size} downloaded · ${pinnedIds.size} pinned` : 'Cache status unavailable.'}</div>
             {cacheUsage && <div className="cachebar"><i style={{ width: `${Math.min(100, cacheUsage.bytes / cacheUsage.capBytes * 100)}%` }} /></div>}
-            <div className="d">Hard cap 1.5 GB. Oldest unpinned downloads are removed first; pinned items are never evicted.</div></div>
+            <div className="d">Hard cap 1.5 GB. Oldest unpinned downloads are removed first; pinned items are never evicted.
+              {localItems.length ? ` Local shelf: ${localItems.length} imported, ${fmtSize(localItems.reduce((n, i) => n + (i.size || 0), 0))}, pinned.` : ''}</div></div>
           </div>
-          <div className="setrow"><div><div>Open a local file</div>
-            <div className="d">Test the reader, comics, or player with a file on this device.</div></div>
-            <button className="btn ghost" onClick={() => fileRef.current?.click()}>Open</button>
-            <input ref={fileRef} type="file" hidden accept=".epub,.pdf,.cbz,.cbr,.m4b,.mp3,.m4a"
-              onChange={(e) => openLocalFile(e.target.files[0])} />
+          <div className="setrow"><div><div>Import local files</div>
+            <div className="d">EPUB, PDF, CBZ/CBR, M4B/M4A/MP3 from this device. Imports stay in your Local shelf, pinned inside the cache cap.</div></div>
+            <button className="btn ghost" onClick={() => fileRef.current?.click()}>Import</button>
+            <input ref={fileRef} type="file" hidden multiple accept={LOCAL_ACCEPT}
+              onChange={(e) => { importLocalFiles(e.target.files); e.target.value = '' }} />
           </div>
           <div className="setrow"><div><div>ShelfSort 0.8</div>
             <div className="d">Drive-native. Simple and functional.</div></div></div>
@@ -406,9 +502,16 @@ export default function App() {
                   {['m4b', 'mp3', 'm4a'].includes(detail.format) ? 'Read along (EPUB)' : 'Listen (read-along)'}
                 </button>
               )}
-              <button className="btn ghost" onClick={() => togglePin(detail)}>
-                {pinnedIds.has(detail.id) ? 'Unpin' : 'Pin offline'}
-              </button>
+              {detail.source === 'local' ? (
+                <button className="btn ghost" onClick={() =>
+                  confirmDelete === detail.id ? deleteLocalItem(detail) : setConfirmDelete(detail.id)}>
+                  {confirmDelete === detail.id ? 'Tap again to remove' : 'Remove from Local'}
+                </button>
+              ) : (
+                <button className="btn ghost" onClick={() => togglePin(detail)}>
+                  {pinnedIds.has(detail.id) ? 'Unpin' : 'Pin offline'}
+                </button>
+              )}
               <button className="btn ghost" onClick={() => setDetail(null)}>Close</button>
             </div>
           </div>

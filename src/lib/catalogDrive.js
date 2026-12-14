@@ -268,13 +268,13 @@ export function attachCovers(items) {
 
 // --- Read-along pairing (EPUB <-> M4B) ------------------------------
 // Same matching idea as readalong.js (normalized-title equality), on
-// filename titles. M4B only: MP3s here are per-chapter tracks, not a
+// filename titles. M4B/M4A only: MP3s here are per-chapter tracks, not a
 // whole audiobook, so they never pair. Exact normalized title first;
 // author-stripped fallback only when unambiguous on both sides.
 
 export function findReadAlongPairs(items) {
   const epubs = items.filter((i) => i.format === 'epub')
-  const audios = items.filter((i) => i.format === 'm4b')
+  const audios = items.filter((i) => i.format === 'm4b' || i.format === 'm4a')
   const audioByKey = new Map()
   const audioByStripped = new Map()
   for (const a of audios) {

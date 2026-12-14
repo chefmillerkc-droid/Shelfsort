@@ -375,6 +375,35 @@ export function createCache({ capBytes = CACHE_CAP_BYTES, backend = null } = {})
     }
   }
 
+  // store(item, blob, { pinned }) — write bytes we already have
+  // (local-file import) instead of fetching. Same cap/eviction rules
+  // as ensure(); re-storing an id replaces its bytes. Pinned stores
+  // also record the pin intent so the entry can never be evicted.
+  async function store(item, blob, { pinned = false } = {}) {
+    if (!item?.id) throw new Error('cache.store: item.id is required')
+    if (!(blob instanceof Blob)) throw new Error('cache.store: blob is required')
+    const b = await getBackend()
+    const plan = planEviction(await b.listEntries(), blob.size, capBytes, item.id)
+    if (!plan.fits) {
+      throw new CacheCapacityError(
+        `No room in the ${fmtBytes(capBytes)} cache: pinned items hold too much space. Unpin or remove something first.`,
+      )
+    }
+    for (const evictId of plan.evict) await b.deleteEntry(evictId)
+    if (pinned) await b.setPin(item.id, true)
+    const entry = {
+      id: item.id,
+      name: item.name || '',
+      format: item.format || '',
+      mimeType: item.mimeType || blob.type || '',
+      size: blob.size,
+      pinned: pinned || (await b.getPins()).has(item.id),
+      lastAccess: now(),
+    }
+    await b.putEntry(entry, blob)
+    return { ...entry, fromCache: false, blob, uri: await b.getUri(item.id) }
+  }
+
   async function pin(idOrItem) {
     const id = typeof idOrItem === 'string' ? idOrItem : idOrItem?.id
     const b = await getBackend()
@@ -415,6 +444,7 @@ export function createCache({ capBytes = CACHE_CAP_BYTES, backend = null } = {})
   return {
     capBytes,
     ensure,
+    store,
     pin,
     unpin,
     usage,
@@ -455,6 +485,7 @@ export function createCache({ capBytes = CACHE_CAP_BYTES, backend = null } = {})
 // createCache({ backend: 'memory', capBytes: <small> }).
 export const cache = createCache()
 export const ensure = (...args) => cache.ensure(...args)
+export const storeCached = (...args) => cache.store(...args)
 export const pin = (...args) => cache.pin(...args)
 export const unpin = (...args) => cache.unpin(...args)
 export const usage = (...args) => cache.usage(...args)
