@@ -1,9 +1,11 @@
 package com.shelfsort.tts
 
 import android.app.Activity
-import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -41,7 +43,7 @@ import org.json.JSONArray
  * Hang fix (build #38, 2026-12-14): sign-in sat at "Signing in to
  * Google…" with no picker ever appearing. Capacitor plugin methods
  * run on a background thread, so authorize(), its listeners, and
- * startIntentSenderForResult now all run explicitly on the UI/main
+ * the resolution launcher now all run explicitly on the UI/main
  * thread. A 90s main-looper watchdog rejects a still-pending call
  * so the JS promise can never hang forever even if Play services
  * never calls back. (JS races its own 60s timeout first; this is
@@ -54,12 +56,39 @@ import org.json.JSONArray
 class ShelfSortDriveAuthPlugin : Plugin() {
 
     companion object {
-        private const val REQUEST_AUTHORIZE = 0x5A17
         private const val AUTHORIZE_WATCHDOG_MS = 90_000L
     }
 
+    // Consent/picker resolution launcher. Registered in load() via
+    // Bridge.registerForActivityResult (verified in @capacitor/android
+    // 8.7.1 Bridge.java) so the result bypasses requestCode routing:
+    // a hardcoded startIntentSenderForResult code may never be
+    // forwarded by Bridge to this plugin (Gemini review 2026-12-14).
+    private var authorizeLauncher: ActivityResultLauncher<IntentSenderRequest>? = null
+
+    override fun load() {
+        super.load()
+        authorizeLauncher = bridge.registerForActivityResult(
+            ActivityResultContracts.StartIntentSenderForResult()
+        ) { result ->
+            val call = pendingCall ?: return@registerForActivityResult
+            if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+                rejectWith(call, IllegalStateException(
+                    "Drive authorization was cancelled or denied (resultCode=${result.resultCode})"))
+                return@registerForActivityResult
+            }
+            try {
+                val authResult = Identity.getAuthorizationClient(activity)
+                    .getAuthorizationResultFromIntent(result.data)
+                resolveWith(call, authResult)
+            } catch (e: Exception) {
+                rejectWith(call, e)
+            }
+        }
+    }
+
     // One authorize flow at a time; the consent resolution returns
-    // through handleOnActivityResult with this call still pending.
+    // through the authorizeLauncher callback with this call pending.
     @Volatile private var pendingCall: PluginCall? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -142,15 +171,20 @@ class ShelfSortDriveAuthPlugin : Plugin() {
                     "AuthorizationClient returned a resolution with no PendingIntent"))
                 return
             }
-            // Consent/account-picker UI, explicitly on the UI thread
-            // (handleResult already runs there via mainExecutor, but
-            // do not rely on the caller's thread). Result returns via
-            // handleOnActivityResult below (Capacitor forwards
-            // MainActivity.onActivityResult to plugins).
+            // Consent/account-picker UI via the launcher registered
+            // in load(), explicitly on the UI thread (handleResult
+            // already runs there via mainExecutor, but do not rely
+            // on the caller's thread).
+            val launcher = authorizeLauncher
+            if (launcher == null) {
+                rejectWith(call, IllegalStateException(
+                    "AuthorizationClient resolution launcher not registered (load() not called)"))
+                return
+            }
             activity.runOnUiThread {
                 try {
-                    activity.startIntentSenderForResult(
-                        pendingIntent.intentSender, REQUEST_AUTHORIZE, null, 0, 0, 0)
+                    launcher.launch(
+                        IntentSenderRequest.Builder(pendingIntent.intentSender).build())
                 } catch (e: Exception) {
                     rejectWith(call, e)
                 }
@@ -158,24 +192,6 @@ class ShelfSortDriveAuthPlugin : Plugin() {
             return
         }
         resolveWith(call, result)
-    }
-
-    override fun handleOnActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.handleOnActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_AUTHORIZE) return
-        val call = pendingCall ?: return
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            rejectWith(call, IllegalStateException(
-                "Drive authorization was cancelled or denied (resultCode=$resultCode)"))
-            return
-        }
-        try {
-            val result = Identity.getAuthorizationClient(activity)
-                .getAuthorizationResultFromIntent(data)
-            resolveWith(call, result)
-        } catch (e: Exception) {
-            rejectWith(call, e)
-        }
     }
 
     private fun resolveWith(call: PluginCall, result: AuthorizationResult) {

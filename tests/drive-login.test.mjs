@@ -233,3 +233,13 @@ test('no SocialLogin fallback in signInNative (DriveAuth error surfaces verbatim
   const patch = readFileSync(new URL('../scripts/patch-main-activity.mjs', import.meta.url), 'utf8')
   assert.match(patch, /registerPlugin\(ShelfSortDriveAuthPlugin\.class\)/)
 })
+
+test('DriveAuth resolution uses ActivityResultLauncher, not requestCode routing', () => {
+  const kt = readFileSync(new URL(
+    '../native/tts-plugin/android/src/main/java/com/shelfsort/tts/ShelfSortDriveAuthPlugin.kt',
+    import.meta.url), 'utf8')
+  assert.match(kt, /bridge\.registerForActivityResult\(\s*ActivityResultContracts\.StartIntentSenderForResult\(\)/)
+  assert.match(kt, /IntentSenderRequest\.Builder\(pendingIntent\.intentSender\)/)
+  assert.doesNotMatch(kt, /REQUEST_AUTHORIZE|handleOnActivityResult|activity\.startIntentSenderForResult/)
+  assert.doesNotMatch(kt, /requestOfflineAccess/)
+})

@@ -51,4 +51,8 @@ dependencies {
     // Capacitor Plugin.activity is AppCompatActivity; without this on
     // the module classpath Kotlin cannot access the class (build #37).
     implementation 'androidx.appcompat:appcompat:1.7.1'
+    // ActivityResultLauncher/IntentSenderRequest for DriveAuth
+    // resolution (version matches Capacitor 8.7.1 variables.gradle;
+    // capacitor-android declares it implementation, not api).
+    implementation 'androidx.activity:activity:1.11.0'
 }
