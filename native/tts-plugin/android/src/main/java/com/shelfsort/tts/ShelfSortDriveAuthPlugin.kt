@@ -2,6 +2,8 @@ package com.shelfsort.tts
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -12,6 +14,7 @@ import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
+import java.util.concurrent.Executor
 import org.json.JSONArray
 
 /**
@@ -34,17 +37,62 @@ import org.json.JSONArray
  *        your Google Drive" consent. Later calls resolve silently
  *        while the grant stands. Rejects "<exception class>
  *        [statusCode]: <message>" with the real Play services cause.
+ *
+ * Hang fix (build #38, 2026-12-14): sign-in sat at "Signing in to
+ * Google…" with no picker ever appearing. Capacitor plugin methods
+ * run on a background thread, so authorize(), its listeners, and
+ * startIntentSenderForResult now all run explicitly on the UI/main
+ * thread. A 90s main-looper watchdog rejects a still-pending call
+ * so the JS promise can never hang forever even if Play services
+ * never calls back. (JS races its own 60s timeout first; this is
+ * the native backstop that also frees pendingCall for a retry.)
+ * Cause honesty: threading is a plausible culprit, not proven — an
+ * app-level network / Play services block would look the same, and
+ * the timeout error says so rather than claiming a diagnosis.
  */
 @CapacitorPlugin(name = "ShelfSortDriveAuth")
 class ShelfSortDriveAuthPlugin : Plugin() {
 
     companion object {
         private const val REQUEST_AUTHORIZE = 0x5A17
+        private const val AUTHORIZE_WATCHDOG_MS = 90_000L
     }
 
     // One authorize flow at a time; the consent resolution returns
     // through handleOnActivityResult with this call still pending.
     @Volatile private var pendingCall: PluginCall? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainExecutor = Executor { command -> mainHandler.post(command) }
+    @Volatile private var watchdog: Runnable? = null
+
+    private fun scheduleWatchdog(call: PluginCall) {
+        cancelWatchdog()
+        val runnable = Runnable {
+            if (pendingCall === call) {
+                pendingCall = null
+                watchdog = null
+                call.reject(
+                    "AuthorizationClient timed out after 90s " +
+                        "(no picker/consent returned)")
+            }
+        }
+        watchdog = runnable
+        mainHandler.postDelayed(runnable, AUTHORIZE_WATCHDOG_MS)
+    }
+
+    private fun cancelWatchdog() {
+        watchdog?.let { mainHandler.removeCallbacks(it) }
+        watchdog = null
+    }
+
+    /** Clear pending + watchdog iff [call] is still the pending one. */
+    private fun clearPending(call: PluginCall) {
+        if (pendingCall === call) {
+            pendingCall = null
+            cancelWatchdog()
+        }
+    }
 
     @PluginMethod
     fun authorize(call: PluginCall) {
@@ -66,10 +114,24 @@ class ShelfSortDriveAuthPlugin : Plugin() {
             .setRequestedScopes(scopes)
             .build()
         pendingCall = call
-        Identity.getAuthorizationClient(activity)
-            .authorize(request)
-            .addOnSuccessListener { result -> handleResult(call, result) }
-            .addOnFailureListener { e -> rejectWith(call, e) }
+        scheduleWatchdog(call)
+        // UI thread: AuthorizationClient may need to present the
+        // account picker / consent resolution, and Capacitor calls
+        // plugin methods off the main thread (build #38 hang).
+        activity.runOnUiThread {
+            try {
+                Identity.getAuthorizationClient(activity)
+                    .authorize(request)
+                    .addOnSuccessListener(mainExecutor) { result ->
+                        handleResult(call, result)
+                    }
+                    .addOnFailureListener(mainExecutor) { e ->
+                        rejectWith(call, e)
+                    }
+            } catch (e: Exception) {
+                rejectWith(call, e)
+            }
+        }
     }
 
     private fun handleResult(call: PluginCall, result: AuthorizationResult) {
@@ -80,14 +142,18 @@ class ShelfSortDriveAuthPlugin : Plugin() {
                     "AuthorizationClient returned a resolution with no PendingIntent"))
                 return
             }
-            try {
-                // Consent/account-picker UI. Result returns via
-                // handleOnActivityResult below (Capacitor forwards
-                // MainActivity.onActivityResult to plugins).
-                activity.startIntentSenderForResult(
-                    pendingIntent.intentSender, REQUEST_AUTHORIZE, null, 0, 0, 0)
-            } catch (e: Exception) {
-                rejectWith(call, e)
+            // Consent/account-picker UI, explicitly on the UI thread
+            // (handleResult already runs there via mainExecutor, but
+            // do not rely on the caller's thread). Result returns via
+            // handleOnActivityResult below (Capacitor forwards
+            // MainActivity.onActivityResult to plugins).
+            activity.runOnUiThread {
+                try {
+                    activity.startIntentSenderForResult(
+                        pendingIntent.intentSender, REQUEST_AUTHORIZE, null, 0, 0, 0)
+                } catch (e: Exception) {
+                    rejectWith(call, e)
+                }
             }
             return
         }
@@ -113,7 +179,7 @@ class ShelfSortDriveAuthPlugin : Plugin() {
     }
 
     private fun resolveWith(call: PluginCall, result: AuthorizationResult) {
-        if (pendingCall === call) pendingCall = null
+        clearPending(call)
         val accessToken = result.accessToken
         if (accessToken.isNullOrBlank()) {
             call.reject("AuthorizationClient returned no access token")
@@ -128,7 +194,7 @@ class ShelfSortDriveAuthPlugin : Plugin() {
     }
 
     private fun rejectWith(call: PluginCall, e: Exception) {
-        if (pendingCall === call) pendingCall = null
+        clearPending(call)
         val status = if (e is ApiException) " [statusCode=${e.statusCode}]" else ""
         call.reject("${e.javaClass.simpleName}$status: ${e.message ?: e.toString()}")
     }

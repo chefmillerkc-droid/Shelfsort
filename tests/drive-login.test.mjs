@@ -7,6 +7,10 @@ import {
   driveAuthScopes,
   authorizationStageError,
   isDriveAuthUnavailable,
+  AUTHORIZATION_TIMEOUT_MS,
+  authorizationTimeoutError,
+  authorizeWithTimeout,
+  isAuthorizationTimeout,
 } from '../src/lib/drive.js'
 
 const config = {
@@ -70,4 +74,43 @@ test('only plugin-absent errors fall back to SocialLogin', () => {
   assert.equal(isDriveAuthUnavailable(new Error('ShelfSortDriveAuth plugin unavailable (not native)')), true)
   assert.equal(isDriveAuthUnavailable(new Error('ApiException [statusCode=10]: DEVELOPER_ERROR')), false)
   assert.equal(isDriveAuthUnavailable(new Error('Drive authorization was cancelled or denied (resultCode=0)')), false)
+})
+
+test('authorize timeout: 60s named-stage error, no Credential Manager fallback', () => {
+  assert.equal(AUTHORIZATION_TIMEOUT_MS, 60_000)
+  const err = authorizationTimeoutError(config)
+  assert.match(
+    err.message,
+    /AuthorizationClient sign-in timed out after 60 seconds — no account picker\/consent appeared/,
+  )
+  assert.match(err.message, /network access or Google Play services may be blocked/)
+  assert.match(err.message, /webClientId …abcdef/)
+  assert.equal(isAuthorizationTimeout(err), true)
+  // signInNative falls back only on plugin-absent; a timeout must not.
+  assert.equal(isDriveAuthUnavailable(err), false)
+})
+
+test('authorizeWithTimeout: hangs reject, fast settle passes through', async () => {
+  const hanging = { authorize: () => new Promise(() => {}) }
+  await assert.rejects(
+    () => authorizeWithTimeout(hanging, ['drive.readonly'], config, { timeoutMs: 20 }),
+    (err) => isAuthorizationTimeout(err) && /no account picker/.test(err.message),
+  )
+  const ok = { authorize: async ({ scopes }) => ({ accessToken: 'tok', scopes }) }
+  assert.deepEqual(
+    await authorizeWithTimeout(ok, ['drive.readonly'], config, { timeoutMs: 1000 }),
+    { accessToken: 'tok', scopes: ['drive.readonly'] },
+  )
+  const denied = { authorize: async () => { throw new Error('ApiException [statusCode=10]') } }
+  await assert.rejects(
+    () => authorizeWithTimeout(denied, [], config, { timeoutMs: 1000 }),
+    /statusCode=10/,
+  )
+  // Late native resolution after the deadline is discarded.
+  let release
+  const late = { authorize: () => new Promise((r) => { release = r }) }
+  const raced = authorizeWithTimeout(late, [], config, { timeoutMs: 20 })
+  await assert.rejects(raced, (err) => isAuthorizationTimeout(err))
+  release({ accessToken: 'late-token' })
+  await new Promise((r) => setTimeout(r, 30))
 })

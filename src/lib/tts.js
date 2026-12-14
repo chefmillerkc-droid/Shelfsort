@@ -7,12 +7,22 @@
 // plugin is missing) every speaking/downloading call rejects with
 // TtsUnavailableError so the UI can say so plainly.
 //
-// Download is JS fetch, extract is native (2026-12-14, build #36):
-// the native HttpURLConnection download never connected on Casey's
-// phone (30s guard error) while the phone browser fetched the same
-// GitHub tarball instantly, and the native code audited clean — so
-// the bytes now travel the WebView's network stack, which is proven
-// on that device. JS streams the ~64MB .tar.bz2 and writes it in
+// Download is CapacitorHttp native, extract is native (2026-12-14,
+// build #38): BOTH earlier stacks hung on Casey's phone — the native
+// HttpURLConnection download (build #36) and then WebView fetch
+// (build #38: guard timeout phase=connecting, 0 bytes, fetch neither
+// resolved nor rejected in 30s) — while the phone browser fetched
+// the same GitHub tarball instantly and INTERNET permission is
+// present. Common cause is UNPROVEN (app-level network / Play
+// services block vs threading/CORS); CapacitorHttp is a third,
+// Capacitor-maintained native stack (HttpURLConnection under the
+// hood, but Capacitor's own threading/redirect handling), and its
+// real errors surface verbatim so the next failure is diagnosable.
+// CapacitorHttp has no progress events and cannot abort: the whole
+// ~67MB tarball lands in memory transiently (responseType
+// 'arraybuffer'; Android returns it as a base64 string, web as
+// base64 too in the installed core — normalizeVoiceDownloadData
+// handles base64 string AND ArrayBuffer), then JS writes it in
 // bounded base64 chunks (multiple-of-3, see streamVoiceTarball)
 // through @capacitor/filesystem into Directory.Data, which on
 // Android IS filesDir — the same directory the plugin's voice store
@@ -20,10 +30,9 @@
 // neither JS nor Android ships bzip2) via installVoiceTarball:
 //   filesDir/tts-voices/.tmp-<voiceId>.tar.bz2   (JS-written)
 //   filesDir/tts-voices/<voiceId>/{*.onnx,tokens.txt,espeak-ng-data/}
-// The old native installVoice (HttpURLConnection) stays in the
-// plugin but JS deliberately never calls it as a fallback: a silent
-// fallback to the stack that hangs would mask the real fetch error,
-// which the UI now surfaces verbatim (name/message/HTTP status).
+// WebView fetch is kept ONLY for non-native/web dev; on native there
+// is no silent fallback to a stack that hangs. The old native
+// installVoice (HttpURLConnection) likewise stays uncalled.
 // That store is SEPARATE from the book cache (lib/cache.js):
 // voices are user-installed, never LRU-evicted by book downloads, and
 // deleting a voice is an explicit user action. See TTS.md.
@@ -459,7 +468,10 @@ export async function isVoiceInstalled(voiceId) {
 export function formatDownloadProgress(e) {
   if (!e) return ''
   const mb = (n) => `${(Number(n || 0) / 1048576).toFixed(1)} MB`
-  if (e.phase === 'connecting') return 'Connecting…'
+  // 'connecting' now covers the whole CapacitorHttp transfer (no
+  // progress events until the body lands), so say that plainly
+  // instead of implying a quick connect step.
+  if (e.phase === 'connecting') return 'Downloading… (progress shows when complete)'
   if (e.phase === 'extract') return 'Extracting…'
   if (e.phase === 'done') return 'Done'
   if (e.totalBytes > 0) {
@@ -476,14 +488,18 @@ export function formatDownloadProgress(e) {
  * (2026-12-14). The old watchdog reset on ANY progress event, so
  * repeated native "connecting" events (redirects, retry) kept
  * pushing its deadline out. This guard only credits real progress:
- *  - connecting: 30s total from start, connecting events never extend it
- *  - download:   30s since receivedBytes last increased
+ *  - connecting: 120s total from start, connecting events never
+ *    extend it. Raised from 30s in build #38: CapacitorHttp
+ *    delivers the whole ~67MB body with NO progress events during
+ *    transfer, so this phase is the entire download, not a connect.
+ *  - download:   30s since receivedBytes last increased (the
+ *    chunked write to disk after the body lands)
  *  - extract:    30s since extracted bytes last increased
  * check(now) returns an Error to reject with, or null.
  */
 export function createVoiceDownloadGuard({
   startedAt = Date.now(),
-  connectingMs = 30_000,
+  connectingMs = 120_000,
   stallMs = 30_000,
 } = {}) {
   let phase = 'connecting'
@@ -533,14 +549,16 @@ export function createVoiceDownloadGuard({
     check(now = Date.now()) {
       if (phase === 'connecting' && now - startedAt > connectingMs) {
         return new Error(
-          'Voice download could not connect within 30 seconds' + detail() + '. ' +
-          'Check your connection and tap Download to retry.',
+          `Voice download did not complete within ${Math.round(connectingMs / 1000)} seconds` +
+          detail() + '. The whole voice file downloads before progress ' +
+          'shows; if this repeats, the app\'s network access may be ' +
+          'blocked. Check your connection and tap Download to retry.',
         )
       }
       if (phase === 'download' && lastByteAt !== null && now - lastByteAt > stallMs) {
         return new Error(
-          'Voice download stalled — no data for 30 seconds' + detail() + '. ' +
-          'Check your connection and tap Download to retry.',
+          `Voice download stalled — no data for ${Math.round(stallMs / 1000)} seconds` +
+          detail() + '. Check your connection and tap Download to retry.',
         )
       }
       if (phase === 'extract' && lastExtractAt !== null && now - lastExtractAt > stallMs) {
@@ -554,7 +572,8 @@ export function createVoiceDownloadGuard({
 }
 
 // ---------------------------------------------------------------------
-// Voice download: JS fetch -> chunked Filesystem write -> native extract
+// Voice download: CapacitorHttp (native) / fetch (web dev only) ->
+// chunked Filesystem write -> native extract
 // (pure helpers first; tested in tests/tts.test.mjs)
 // ---------------------------------------------------------------------
 
@@ -592,6 +611,10 @@ export function voiceDownloadProgress(voiceId, receivedBytes, totalBytes) {
  */
 export function formatVoiceDownloadError(stage, err) {
   const detail = `${err?.name || 'Error'}: ${err?.message || err}`
+  if (stage === 'native-http') {
+    return `Voice download failed (native-http ${detail}). ` +
+      'Check your connection and tap Download to retry.'
+  }
   if (stage === 'fetch') {
     return `Voice download failed (fetch ${detail}). ` +
       'Check your connection and tap Download to retry.'
@@ -678,6 +701,168 @@ export async function streamVoiceTarball({
   return received
 }
 
+/**
+ * Normalize a CapacitorHttp responseType:'arraybuffer' body to bytes.
+ * Verified against installed @capacitor/core 8.6 / @capacitor/android:
+ * HttpResponseType includes 'arraybuffer' and HttpResponse.data is
+ * `any` — Android's HttpRequestHandler returns a base64 STRING
+ * (Base64.DEFAULT, newline-wrapped) for ARRAY_BUFFER, and the web
+ * implementation also returns base64. Other platforms/versions may
+ * hand back a real ArrayBuffer, so accept both (plus typed-array
+ * views and number arrays). Base64 is decoded in aligned chunks so
+ * a ~67MB tarball never needs a second full-size binary string.
+ */
+export function normalizeVoiceDownloadData(data) {
+  if (data instanceof Uint8Array) return data
+  if (data instanceof ArrayBuffer) return new Uint8Array(data)
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+  }
+  if (Array.isArray(data)) return Uint8Array.from(data)
+  if (typeof data === 'string') {
+    // Strip whitespace (Android Base64.DEFAULT wraps at 76 chars)
+    // and a data: prefix if one ever appears.
+    const b64 = data.replace(/^data:[^,]*,/, '').replace(/\s+/g, '')
+    if (!b64) return new Uint8Array(0)
+    if (b64.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(b64)) {
+      throw new TypeError(
+        `CapacitorHttp returned invalid base64 (${b64.length} chars)`)
+    }
+    const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0
+    const out = new Uint8Array((b64.length / 4) * 3 - padding)
+    const CHUNK = 4 * 16384 // multiple of 4: decodes independently
+    let offset = 0
+    for (let i = 0; i < b64.length; i += CHUNK) {
+      const bin = atob(b64.slice(i, i + CHUNK))
+      for (let j = 0; j < bin.length; j++) out[offset++] = bin.charCodeAt(j)
+    }
+    return out
+  }
+  throw new TypeError(
+    `CapacitorHttp returned unexpected data type: ${data === null ? 'null' : typeof data}`)
+}
+
+/**
+ * readChunk() over an in-memory buffer, slicing (views, no copy) —
+ * streamVoiceTarball copies each piece into its write chunk and
+ * fires progress per slice, so the write phase shows real progress
+ * even though the transfer phase could not. Default slice is 1MiB;
+ * streamVoiceTarball assembles the 3MiB multiple-of-3 writes.
+ */
+export function createBufferChunkReader(bytes, sliceBytes = 1024 * 1024) {
+  if (!(sliceBytes > 0)) throw new Error('createBufferChunkReader: sliceBytes must be positive')
+  let offset = 0
+  return async () => {
+    if (offset >= bytes.length) return null
+    const slice = bytes.subarray(offset, offset + sliceBytes)
+    offset += slice.length
+    return slice
+  }
+}
+
+/**
+ * Fetch the voice tarball bytes/readChunk. Native: CapacitorHttp
+ * whole-body request (no progress, cannot abort — if `signal` fired
+ * while it was in flight, the late response is discarded here and
+ * nothing is written). Non-native/web dev only: streaming fetch.
+ * Returns { readChunk, totalBytes, source } where source is the
+ * error stage ('native-http' | 'fetch'). Errors carry the real
+ * cause (name/message/HTTP status), never a silent fallback.
+ */
+export async function fetchVoiceTarball(voice, {
+  isNative = false,
+  capacitorHttp = null,
+  fetchFn = globalThis.fetch,
+  signal,
+} = {}) {
+  if (isNative) {
+    let res
+    try {
+      if (!capacitorHttp?.request) {
+        throw new Error('CapacitorHttp unavailable in this build')
+      }
+      res = await capacitorHttp.request({
+        url: voice.url,
+        method: 'GET',
+        responseType: 'arraybuffer',
+        // Bound a wedged socket: connect 30s, read inactivity 30s
+        // (readTimeout resets as data arrives). The 120s guard is
+        // the overall deadline the UI reports.
+        connectTimeout: 30_000,
+        readTimeout: 30_000,
+      })
+    } catch (err) {
+      const wrapped = new Error(formatVoiceDownloadError('native-http', err))
+      wrapped.voiceStage = 'native-http'
+      throw wrapped
+    }
+    // Cancel/guard fired during the un-abortable request: discard
+    // the late response; caller cleanup removes any partial file.
+    if (signal?.aborted) throw new Error('Download cancelled.')
+    const status = Number(res?.status || 0)
+    if (status < 200 || status >= 300) {
+      const err = new Error(
+        `Voice download failed: HTTP ${status || '(no status)'} ` +
+        `downloading the ${voice.name} voice. Tap Download to retry.`)
+      err.voiceStage = 'native-http'
+      throw err
+    }
+    let bytes
+    try {
+      bytes = normalizeVoiceDownloadData(res.data)
+    } catch (err) {
+      const wrapped = new Error(formatVoiceDownloadError('native-http', err))
+      wrapped.voiceStage = 'native-http'
+      throw wrapped
+    }
+    if (signal?.aborted) throw new Error('Download cancelled.')
+    // Whole body in hand: its length IS the total (a Content-Length
+    // header could disagree after transport decoding and would trip
+    // streamVoiceTarball's short-read check on a complete file).
+    return {
+      readChunk: createBufferChunkReader(bytes),
+      totalBytes: bytes.length,
+      source: 'native-http',
+    }
+  }
+  // Web dev only — on native this fetch hung (build #38) and is
+  // deliberately never used as a fallback there.
+  let res
+  try {
+    res = await fetchFn(voice.url, { signal })
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err
+    const wrapped = new Error(formatVoiceDownloadError('fetch', err))
+    wrapped.voiceStage = 'fetch'
+    throw wrapped
+  }
+  if (!res.ok) {
+    const err = new Error(
+      `Voice download failed: HTTP ${res.status}` +
+      `${res.statusText ? ` ${res.statusText}` : ''} ` +
+      `downloading the ${voice.name} voice. Tap Download to retry.`)
+    err.voiceStage = 'fetch'
+    throw err
+  }
+  const totalBytes = Number(res.headers?.get?.('content-length')) || 0
+  let readChunk
+  if (res.body?.getReader) {
+    const reader = res.body.getReader()
+    readChunk = async () => {
+      const { done, value } = await reader.read()
+      return done ? null : value
+    }
+  } else {
+    let buf = null
+    readChunk = async () => {
+      if (buf) return null
+      buf = new Uint8Array(await res.arrayBuffer())
+      return buf
+    }
+  }
+  return { readChunk, totalBytes, source: 'fetch' }
+}
+
 // In-flight downloads by voiceId, so Cancel can reject the JS promise
 // immediately even if a fetch/filesystem/native call never resolves.
 // UI state then resets at once; cleanup continues in the background,
@@ -688,18 +873,24 @@ const activeDownloads = new Map()
 /**
  * Download + extract a voice into the native voice store.
  * onProgress({voiceId, receivedBytes, totalBytes, fraction, phase})
- * phase: 'connecting' | 'download' | 'extract' | 'done'. Rejects
+ * phase: 'connecting' | 'download' | 'extract' | 'done' ('connecting'
+ * is the whole CapacitorHttp transfer — no progress until the body
+ * lands, then 'download' is the chunked write). Rejects
  * TtsUnavailableError on web — no browser voice store, no Google
- * fallback, and no silent fallback to the native HttpURLConnection
- * download that hung on build #36: fetch failures surface as-is.
+ * fallback, and no silent fallback to a stack that hung (native
+ * HttpURLConnection build #36, WebView fetch build #38):
+ * CapacitorHttp failures surface as-is, stage 'native-http'.
+ * Cancel rejects immediately via the entry race; CapacitorHttp
+ * cannot abort, so a late response is discarded and any partial
+ * file deleted — it is never written or extracted.
  */
 export async function downloadVoice(voiceId, onProgress) {
   const voice = getVoice(voiceId)
   if (!voice) throw new Error(`Unknown voice: ${voiceId}`)
   const previous = activeDownloads.get(voiceId)
   // Guard, watchdog, abort controller, and cancel entry start BEFORE
-  // any await, so the 30s connecting deadline and Cancel cover the
-  // whole operation from tap to first byte (Casey sat at
+  // any await, so the 120s connecting deadline and Cancel cover the
+  // whole operation from tap to body-landed (Casey sat at
   // "Connecting…" with neither, 2026-12-14).
   const guard = createVoiceDownloadGuard()
   const controller = new AbortController()
@@ -765,44 +956,18 @@ export async function downloadVoice(voiceId, onProgress) {
       emit({
         voiceId, phase: 'connecting', receivedBytes: 0, totalBytes: 0, fraction: -1,
       })
-      let res
-      try {
-        // WebView fetch: redirects (GitHub -> release asset host) are
-        // followed by the browser stack. If this is ever blocked
-        // (e.g. CORS), the TypeError surfaces verbatim below.
-        res = await fetch(voice.url, { signal: controller.signal })
-      } catch (err) {
-        if (err?.name === 'AbortError') throw err
-        throw new Error(formatVoiceDownloadError('fetch', err))
-      }
-      if (!res.ok) {
-        throw new Error(
-          `Voice download failed: HTTP ${res.status}` +
-          `${res.statusText ? ` ${res.statusText}` : ''} ` +
-          `downloading the ${voice.name} voice. Tap Download to retry.`,
-        )
-      }
-      const totalBytes = Number(res.headers?.get?.('content-length')) || 0
+      // Native: CapacitorHttp whole-body request. Non-native/web dev
+      // only: streaming fetch (fetchVoiceTarball branches; on native
+      // there is no fallback to the fetch that hung in build #38).
+      const { Capacitor, CapacitorHttp } = await import('@capacitor/core')
+      const { readChunk, totalBytes, source } = await fetchVoiceTarball(voice, {
+        isNative: Boolean(Capacitor?.isNativePlatform?.()),
+        capacitorHttp: CapacitorHttp,
+        signal: controller.signal,
+      })
+      // Body landed (native) / headers arrived (web): write-phase
+      // progress from here, credited by the guard per slice.
       emit(voiceDownloadProgress(voiceId, 0, totalBytes))
-      let readChunk
-      if (res.body?.getReader) {
-        const reader = res.body.getReader()
-        readChunk = async () => {
-          const { done, value } = await reader.read()
-          return done ? null : value
-        }
-      } else {
-        // No stream reader (very old WebView): whole-body fallback.
-        // No per-chunk progress/guard credit while it loads, so the
-        // stall guard may fire on a slow link — still bounded, and
-        // the write side stays chunked.
-        let buf = null
-        readChunk = async () => {
-          if (buf) return null
-          buf = new Uint8Array(await res.arrayBuffer())
-          return buf
-        }
-      }
       try {
         await streamVoiceTarball({
           voiceId,
@@ -829,7 +994,7 @@ export async function downloadVoice(voiceId, onProgress) {
         })
       } catch (err) {
         if (err?.name === 'AbortError' || err?.voiceStage) throw err
-        throw new Error(formatVoiceDownloadError('fetch', err))
+        throw new Error(formatVoiceDownloadError(source, err))
       }
       if (controller.signal.aborted) throw new Error('Download cancelled.')
       entry.phase = 'extract'

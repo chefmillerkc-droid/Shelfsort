@@ -28,6 +28,9 @@ import {
   speakSentences,
   splitSentences,
   streamVoiceTarball,
+  createBufferChunkReader,
+  fetchVoiceTarball,
+  normalizeVoiceDownloadData,
   voiceDownloadProgress,
   voiceTarballPath,
 } from '../src/lib/tts.js'
@@ -287,7 +290,10 @@ test('web/node: speaking and downloading reject as unavailable, no fallback', as
 
 
 test('download progress label: phases and MB', () => {
-  assert.equal(formatDownloadProgress({ phase: 'connecting' }), 'Connecting…')
+  assert.equal(
+    formatDownloadProgress({ phase: 'connecting' }),
+    'Downloading… (progress shows when complete)',
+  )
   assert.equal(formatDownloadProgress({ phase: 'extract' }), 'Extracting…')
   assert.equal(
     formatDownloadProgress({ phase: 'download', receivedBytes: 33554432, totalBytes: 67108864 }),
@@ -297,14 +303,15 @@ test('download progress label: phases and MB', () => {
 })
 
 
-test('download guard: connecting events never extend the 30s deadline', () => {
+test('download guard: connecting events never extend the 120s deadline', () => {
   const g = createVoiceDownloadGuard({ startedAt: 0 })
-  // Redirect/retry chatter at 10s, 20s, 29s credits nothing.
+  // Whole-body CapacitorHttp transfer: no progress events at all,
+  // and any connecting chatter credits nothing. 120s total.
   g.note({ phase: 'connecting' }, 10_000)
-  g.note({ phase: 'connecting' }, 20_000)
-  g.note({ phase: 'connecting' }, 29_000)
-  assert.equal(g.check(29_999), null)
-  assert.match(g.check(30_001).message, /could not connect within 30 seconds/)
+  g.note({ phase: 'connecting' }, 60_000)
+  g.note({ phase: 'connecting' }, 119_000)
+  assert.equal(g.check(119_999), null)
+  assert.match(g.check(120_001).message, /did not complete within 120 seconds/)
 })
 
 test('download guard: only increasing bytes reset the stall timer', () => {
@@ -330,7 +337,7 @@ test('download guard: extract progress credited, extract stall errors', () => {
 })
 
 
-// ---- JS-fetch voice download (build #36 route) ------------------------
+// ---- CapacitorHttp voice download (build #38 route) -------------------
 
 test('voice tarball path + write chunk size (multiple of 3)', () => {
   assert.equal(
@@ -455,17 +462,162 @@ test('download guard: stall error carries last phase and bytes', () => {
   )
   const c = createVoiceDownloadGuard({ startedAt: 0 })
   assert.match(
-    c.check(30_001).message,
-    /could not connect within 30 seconds \(last progress: phase=connecting, 0 bytes\)/,
+    c.check(120_001).message,
+    /did not complete within 120 seconds \(last progress: phase=connecting, 0 bytes\)/,
   )
 })
 
-test('download route: JS fetch + installVoiceTarball, no native fallback', () => {
+test('download route: CapacitorHttp native, fetch web-only, no silent fallback', () => {
   const src = readFileSync(new URL('../src/lib/tts.js', import.meta.url), 'utf8')
-  assert.ok(src.includes('fetch(voice.url'))
+  assert.ok(src.includes("await import('@capacitor/core')"))
+  assert.ok(src.includes('capacitorHttp.request({'))
+  assert.ok(src.includes("responseType: 'arraybuffer'"))
+  assert.ok(src.includes('isNative: Boolean(Capacitor?.isNativePlatform?.())'))
+  // Fetch remains only inside fetchVoiceTarball's non-native branch.
+  assert.ok(src.includes('fetchFn(voice.url'))
   assert.ok(src.includes('plugin.installVoiceTarball({ voiceId })'))
   // The legacy native download must not be called from JS: a silent
-  // fallback would mask the fetch error (build #36 decision).
+  // fallback would mask the real error (build #36/#38 decision).
   assert.ok(!/plugin\.installVoice\(/.test(src))
   assert.ok(src.includes("from './cache.js'")) // bytesToBase64, cycle-free
+})
+
+// ---- CapacitorHttp normalization + buffer slicing (build #38) ---------
+
+test('normalizeVoiceDownloadData: ArrayBuffer, view, base64, array', () => {
+  const original = Uint8Array.from({ length: 256 }, (_, i) => i)
+  assert.deepEqual(normalizeVoiceDownloadData(original.buffer), original)
+  assert.deepEqual(normalizeVoiceDownloadData(original), original)
+  // View with byteOffset (subarray) keeps only its window.
+  const padded = new Uint8Array([9, 9, ...original, 9])
+  assert.deepEqual(normalizeVoiceDownloadData(padded.subarray(2, 258)), original)
+  assert.deepEqual(normalizeVoiceDownloadData(new DataView(original.buffer)), original)
+  assert.deepEqual(normalizeVoiceDownloadData([1, 2, 255]), new Uint8Array([1, 2, 255]))
+  // Android Base64.DEFAULT: newline-wrapped, padded.
+  const b64 = Buffer.from(original).toString('base64')
+  const wrapped = b64.replace(/(.{76})/g, '$1\n')
+  assert.deepEqual(normalizeVoiceDownloadData(wrapped), original)
+  assert.deepEqual(normalizeVoiceDownloadData('aGk='), new Uint8Array([104, 105]))
+  assert.deepEqual(normalizeVoiceDownloadData(''), new Uint8Array(0))
+  assert.throws(() => normalizeVoiceDownloadData('not!base64'), /invalid base64/)
+  assert.throws(() => normalizeVoiceDownloadData(null), /unexpected data type/)
+  assert.throws(() => normalizeVoiceDownloadData(42), /unexpected data type/)
+})
+
+test('buffer chunk reader slices + streamVoiceTarball writes exact bytes', async () => {
+  const original = Uint8Array.from({ length: 100 }, (_, i) => (i * 37) % 256)
+  const readChunk = createBufferChunkReader(original, 30)
+  const slices = []
+  for (;;) {
+    const slice = await readChunk()
+    if (slice === null) break
+    slices.push(slice)
+  }
+  assert.deepEqual(slices.map((x) => x.length), [30, 30, 30, 10])
+  assert.deepEqual(Buffer.concat(slices.map((x) => Buffer.from(x))), Buffer.from(original))
+  assert.equal(await readChunk(), null)
+  assert.throws(() => createBufferChunkReader(original, 0), /positive/)
+
+  // End to end: buffer slices -> assembled multiple-of-3 writes.
+  const writes = []
+  const progress = []
+  const received = await streamVoiceTarball({
+    voiceId: 'en_US-amy-medium',
+    totalBytes: original.length,
+    chunkBytes: 12,
+    readChunk: createBufferChunkReader(original, 7),
+    writeChunk: async (bytes, isFirst) => writes.push({ bytes, isFirst }),
+    onProgress: (e) => progress.push(e),
+  })
+  assert.equal(received, 100)
+  assert.deepEqual(writes.map((w) => w.bytes.length), [12, 12, 12, 12, 12, 12, 12, 12, 4])
+  assert.deepEqual(
+    Buffer.concat(writes.map((w) => Buffer.from(w.bytes))), Buffer.from(original))
+  assert.equal(progress.at(-1).fraction, 1)
+})
+
+test('fetchVoiceTarball native: CapacitorHttp arraybuffer, real errors, cancel discard', async () => {
+  const voice = getVoice(DEFAULT_VOICE_ID)
+  const original = Uint8Array.from({ length: 50 }, (_, i) => i * 3 % 256)
+  let seenOptions = null
+  const okHttp = {
+    request: async (options) => {
+      seenOptions = options
+      // Android shape: base64 string body.
+      return { status: 200, headers: {}, data: Buffer.from(original).toString('base64') }
+    },
+  }
+  const got = await fetchVoiceTarball(voice, { isNative: true, capacitorHttp: okHttp })
+  assert.equal(seenOptions.url, voice.url)
+  assert.equal(seenOptions.method, 'GET')
+  assert.equal(seenOptions.responseType, 'arraybuffer')
+  assert.equal(got.source, 'native-http')
+  assert.equal(got.totalBytes, original.length)
+  const pieces = []
+  for (;;) {
+    const piece = await got.readChunk()
+    if (piece === null) break
+    pieces.push(piece)
+  }
+  assert.deepEqual(Buffer.concat(pieces.map((x) => Buffer.from(x))), Buffer.from(original))
+
+  // ArrayBuffer shape (other platforms) normalizes the same.
+  const abHttp = { request: async () => ({ status: 200, headers: {}, data: original.buffer }) }
+  const gotAb = await fetchVoiceTarball(voice, { isNative: true, capacitorHttp: abHttp })
+  assert.equal(gotAb.totalBytes, original.length)
+
+  // HTTP status surfaces, stage native-http.
+  const notFound = { request: async () => ({ status: 404, headers: {}, data: 'nope' }) }
+  await assert.rejects(
+    () => fetchVoiceTarball(voice, { isNative: true, capacitorHttp: notFound }),
+    (err) => err.voiceStage === 'native-http' && /HTTP 404/.test(err.message),
+  )
+  // Transport failure surfaces the real cause, stage native-http.
+  const boom = { request: async () => { throw new Error('Unable to resolve host "github.com"') } }
+  await assert.rejects(
+    () => fetchVoiceTarball(voice, { isNative: true, capacitorHttp: boom }),
+    (err) => err.voiceStage === 'native-http'
+      && /native-http Error: Unable to resolve host/.test(err.message),
+  )
+  assert.match(
+    formatVoiceDownloadError('native-http', new Error('SocketTimeoutException')),
+    /native-http Error: SocketTimeoutException/,
+  )
+  // Cancel during the un-abortable request: late response discarded.
+  const controller = new AbortController()
+  const slow = {
+    request: async () => {
+      controller.abort()
+      return { status: 200, headers: {}, data: Buffer.from(original).toString('base64') }
+    },
+  }
+  await assert.rejects(
+    () => fetchVoiceTarball(voice, {
+      isNative: true, capacitorHttp: slow, signal: controller.signal,
+    }),
+    /Download cancelled/,
+  )
+})
+
+test('fetchVoiceTarball web dev: streaming fetch path retained', async () => {
+  const voice = getVoice(DEFAULT_VOICE_ID)
+  const chunks = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])]
+  const fetchFn = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (k) => (k === 'content-length' ? '5' : null) },
+    body: {
+      getReader: () => ({
+        read: async () => (chunks.length
+          ? { done: false, value: chunks.shift() }
+          : { done: true }),
+      }),
+    },
+  })
+  const got = await fetchVoiceTarball(voice, { isNative: false, fetchFn })
+  assert.equal(got.source, 'fetch')
+  assert.equal(got.totalBytes, 5)
+  assert.deepEqual(await got.readChunk(), new Uint8Array([1, 2, 3]))
+  assert.deepEqual(await got.readChunk(), new Uint8Array([4, 5]))
+  assert.equal(await got.readChunk(), null)
 })

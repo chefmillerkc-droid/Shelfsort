@@ -248,6 +248,54 @@ export function authorizationStageError(err, config) {
   )
 }
 
+// Build #38 hang: authorize() neither resolved nor rejected and no
+// picker appeared ("Signing in to Google…" forever). Race it against
+// a named-stage deadline so the UI always recovers with a diagnosable
+// error. A timeout must NOT fall back to Credential Manager (already
+// proven broken for both accounts, and a late native result may still
+// arrive — the Kotlin watchdog frees pendingCall at 90s). Cause is
+// unproven: threading, an app-level network block, or Play services
+// being blocked would all look like this, so the error names the
+// possibilities instead of asserting one.
+export const AUTHORIZATION_TIMEOUT_MS = 60_000
+
+export function authorizationTimeoutError(config, timeoutMs = AUTHORIZATION_TIMEOUT_MS) {
+  const seconds = timeoutMs / 1000
+  const err = new DriveError(
+    `AuthorizationClient sign-in timed out after ${seconds} seconds — ` +
+    'no account picker/consent appeared ' +
+    `[webClientId ${clientIdSuffix(config)}]. ` +
+    "The app's network access or Google Play services may be blocked " +
+    'for ShelfSort (check per-app data/Wi-Fi restrictions and Play ' +
+    'services), or Play services never called back. Wait a few ' +
+    'seconds, then tap Sign in to retry.',
+  )
+  err.code = 'AUTHORIZATION_TIMEOUT'
+  return err
+}
+
+export function isAuthorizationTimeout(err) {
+  return err?.code === 'AUTHORIZATION_TIMEOUT'
+}
+
+// plugin.authorize() with the 60s deadline. Late native settlement
+// after the deadline is discarded by the race (its token is ignored;
+// a retry re-authorizes, silently if the grant landed meanwhile).
+export async function authorizeWithTimeout(plugin, scopes, config, {
+  timeoutMs = AUTHORIZATION_TIMEOUT_MS,
+} = {}) {
+  let timer = null
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(authorizationTimeoutError(config, timeoutMs)), timeoutMs)
+  })
+  try {
+    return await Promise.race([plugin.authorize({ scopes }), deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // Plugin-absent signals only — a real authorization failure (denied
 // consent, ApiException status) must surface, not silently fall back
 // to the Credential Manager path already proven broken on device.
@@ -268,9 +316,13 @@ async function signInNativeAuthorizationClient(config, pluginFactory = getDriveA
   const plugin = await pluginFactory()
   let result
   try {
-    result = await plugin.authorize({ scopes: driveAuthScopes(config) })
+    result = await authorizeWithTimeout(plugin, driveAuthScopes(config), config)
   } catch (err) {
-    if (isDriveAuthUnavailable(err)) throw err
+    // Timeout and plugin-absent pass through unwrapped: timeout is
+    // already a named-stage error and must not fall back to
+    // Credential Manager (signInNative checks isDriveAuthUnavailable,
+    // which a timeout deliberately does not match).
+    if (isDriveAuthUnavailable(err) || isAuthorizationTimeout(err)) throw err
     throw authorizationStageError(err, config)
   }
   const accessToken = result?.accessToken
