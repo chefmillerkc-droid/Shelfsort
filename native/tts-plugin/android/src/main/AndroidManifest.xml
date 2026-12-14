@@ -7,6 +7,11 @@
      without the grant; only the notification/lock-screen controls
      depend on it). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Voice downloads are native HTTPS (VoiceInstaller). Capacitor's
+         app template normally declares INTERNET, but declare it here
+         too so the merged manifest can never silently lack it —
+         without it every voice download fails to connect. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />

@@ -15,6 +15,7 @@ import {
   extractLocalMetadata,
 } from './lib/localLibrary.js'
 
+const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : 'dev'
 const POS_KEY = 'shelfsort-positions-v1'
 const loadPositions = () => { try { return JSON.parse(localStorage.getItem(POS_KEY) || '{}') } catch { return {} } }
 const fmtSize = (n) => !n ? '0 B' : n > 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n > 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`
@@ -492,7 +493,7 @@ export default function App() {
             <input ref={fileRef} type="file" hidden multiple accept={LOCAL_ACCEPT}
               onChange={(e) => { importLocalFiles(e.target.files); e.target.value = '' }} />
           </div>
-          <div className="setrow"><div><div>ShelfSort 0.8</div>
+          <div className="setrow"><div><div>ShelfSort 0.8 · build {BUILD_STAMP}</div>
             <div className="d">Drive-native. Simple and functional.</div></div></div>
         </div>
       )}

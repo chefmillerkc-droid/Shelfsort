@@ -119,7 +119,7 @@ function loadGis() {
 
 // signIn()                        -> drive.readonly (library only)
 // signIn({ positionsSync: true }) -> + drive.file (positions file)
-// Native always requests both scopes in one Credential Manager consent
+// Native signs in two-step: account first, then both Drive scopes
 // (see signInNative). Resolves { accessToken, scope }. Throws
 // DriveError with a plain explanation when unconfigured — the UI
 // shows demo mode instead.
@@ -166,29 +166,64 @@ export async function signIn({ positionsSync = false, config = driveConfig } = {
   })
 }
 
-// Native: Credential Manager via @capgo/capacitor-social-login.
-// Requests BOTH scopes in one consent (drive.readonly for the library,
-// drive.file for the positions file) — re-prompting later for an extra
-// scope through Credential Manager is clunky, and drive.file can only
-// touch files this app created. Requires the MainActivity marker
-// interface (see header); without it the plugin rejects custom scopes
-// and that error is surfaced verbatim below.
+// Native: Credential Manager via @capgo/capacitor-social-login, in
+// TWO steps (diagnostic split, 2026-12-14): both of Casey's accounts
+// (glasshouse321 Family Link AND chef.millerkc non-Family-Link test
+// user) failed [16] Account reauth with the standard picker twice and
+// no consent screen, console fully verified. Step 1 signs in with NO
+// custom scopes (plugin defaults openid/email/profile only) to isolate
+// account pairing; Step 2 logs in again WITH both Drive scopes
+// (drive.readonly library + drive.file positions) for the access
+// token. Whichever step fails names itself in the error, so one
+// attempt on device splits "Credential Manager reauth" from
+// "Drive-scope authorization (AuthorizationClient / restricted scope
+// in Testing / MainActivity patch)".
 let nativeInitializedFor = null
 
 // Login options for the native plugin. style:'bottom' +
 // filterByAuthorizedAccounts:false are REQUIRED for Family Link
-// supervised accounts (Casey's account): plugin docs say supervised
-// accounts fail with NoCredential/[16] Account reauth failed when
-// authorized-account filtering applies, and filterByAuthorizedAccounts
-// only exists on the bottom style — the default 'standard' style left
-// it unset. autoSelectEnabled stays off so the picker always shows.
-export function nativeLoginOptions(config) {
-  return {
-    scopes: [...config.positionsScopes],
+// supervised accounts: plugin docs say supervised accounts fail with
+// NoCredential/[16] when authorized-account filtering applies, and
+// filterByAuthorizedAccounts only exists on the bottom style.
+// autoSelectEnabled stays off so the picker always shows.
+// driveScopes=false (Step 1) omits `scopes` entirely — an empty array
+// would still trip the plugin's MainActivity custom-scopes check.
+export function nativeLoginOptions(config, { driveScopes = true } = {}) {
+  const options = {
     style: 'bottom',
     filterByAuthorizedAccounts: false,
     autoSelectEnabled: false,
   }
+  if (driveScopes) options.scopes = [...config.positionsScopes]
+  return options
+}
+
+// Last 6 chars of the unique part of the client ID actually baked
+// into this build (before .apps.googleusercontent.com), for stage
+// errors — enough to verify the APK env value matches the console
+// Web client without printing the whole ID.
+export function clientIdSuffix(config) {
+  const id = String(config?.clientId || '')
+  if (!id) return '(none set)'
+  const unique = id.split('.')[0]
+  return `…${unique.slice(-6)}`
+}
+
+export function nativeStageError(stage, err, config) {
+  const label = stage === 1
+    ? 'Step 1 (account sign-in, no Drive scopes) failed'
+    : 'Step 2 (Drive authorization) failed'
+  const hint = stage === 1
+    ? 'Account pairing itself is failing before scopes — check Android ' +
+      'OAuth client package/SHA-1 and that this account is a test user. ' +
+      'Error [28444] means package/SHA-1 mismatch.'
+    : 'Account sign-in worked; Drive scopes are the problem — check ' +
+      'restricted drive.readonly scope in Testing mode, test users, and ' +
+      'the ModifiedMainActivityForSocialLoginPlugin patch (GOOGLE_SETUP.md).'
+  return new DriveError(
+    `${label}: ${err?.message || err} ` +
+    `[webClientId ${clientIdSuffix(config)}] ${hint}`,
+  )
 }
 
 async function signInNative(config) {
@@ -203,10 +238,28 @@ async function signInNative(config) {
   }
   if (nativeInitializedFor !== config.clientId) {
     await SocialLogin.initialize({
-      google: { webClientId: config.clientId, mode: 'online' },
+      google: {
+        webClientId: config.clientId,
+        mode: 'online',
+        // Step 1 (default OIDC scopes only) must not run
+        // AuthorizationClient.authorize() — that stage is exactly
+        // what the two-step split isolates. Step 2 requests custom
+        // Drive scopes, so authorize still runs there.
+        skipAuthOnlyAuthorizationAfterSignIn: true,
+      },
     })
     nativeInitializedFor = config.clientId
   }
+  // Step 1: account sign-in only, no custom scopes.
+  try {
+    await SocialLogin.login({
+      provider: 'google',
+      options: nativeLoginOptions(config, { driveScopes: false }),
+    })
+  } catch (err) {
+    throw nativeStageError(1, err, config)
+  }
+  // Step 2: Drive authorization for the access token.
   let result
   try {
     ;({ result } = await SocialLogin.login({
@@ -214,20 +267,15 @@ async function signInNative(config) {
       options: nativeLoginOptions(config),
     }))
   } catch (err) {
-    throw new DriveError(
-      `Native Google sign-in failed: ${err?.message || err}. ` +
-      'If this mentions scopes or MainActivity, the ' +
-      'ModifiedMainActivityForSocialLoginPlugin patch is missing from ' +
-      'the Android build (GOOGLE_SETUP.md). Error [28444] means the ' +
-      'Android OAuth client package/SHA-1 does not match this APK.',
-    )
+    throw nativeStageError(2, err, config)
   }
   const accessToken = result?.accessToken?.token
   if (!accessToken) {
     throw new DriveError(
-      'Native Google sign-in returned no access token (only an ID token). ' +
-      'Drive needs the access token — check the MainActivity scope patch ' +
-      'and that drive scopes were granted (GOOGLE_SETUP.md).',
+      'Step 2 (Drive authorization) returned no access token (only an ' +
+      `ID token) [webClientId ${clientIdSuffix(config)}]. Drive needs ` +
+      'the access token — check the MainActivity scope patch and that ' +
+      'drive scopes were granted (GOOGLE_SETUP.md).',
     )
   }
   const expiresAt = Date.parse(result.accessToken.expires || '')

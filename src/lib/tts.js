@@ -544,15 +544,16 @@ const activeDownloads = new Map()
 export async function downloadVoice(voiceId, onProgress) {
   const voice = getVoice(voiceId)
   if (!voice) throw new Error(`Unknown voice: ${voiceId}`)
-  const plugin = await getNativePlugin()
+  // Guard, watchdog, and cancel entry start BEFORE any await.
+  // Casey sat at "Connecting…" for a full minute on 2026-12-14 with
+  // no deadline error: previously the watchdog only started after
+  // getNativePlugin() and addListener() resolved, so a hang in
+  // either left the UI (which shows Connecting… immediately) with
+  // no deadline and no working Cancel. The 30s connecting deadline
+  // now covers the whole operation from tap to first byte.
   const guard = createVoiceDownloadGuard()
+  let plugin = null
   let handle = null
-  handle = await plugin.addListener('downloadProgress', (e) => {
-    if (e.voiceId === voiceId) {
-      guard.note(e)
-      onProgress?.(e)
-    }
-  })
   let watchdog = null
   let rejectLocal = null
   const localAbort = new Promise((_, reject) => { rejectLocal = reject })
@@ -563,17 +564,23 @@ export async function downloadVoice(voiceId, onProgress) {
       const err = guard.check()
       if (err) {
         clearInterval(watchdog)
-        plugin.cancelInstallVoice?.({ voiceId }).catch(() => {})
+        plugin?.cancelInstallVoice?.({ voiceId }).catch(() => {})
         reject(err)
       }
     }, 1_000)
   })
+  const operation = (async () => {
+    plugin = await getNativePlugin()
+    handle = await plugin.addListener('downloadProgress', (e) => {
+      if (e.voiceId === voiceId) {
+        guard.note(e)
+        onProgress?.(e)
+      }
+    })
+    return plugin.installVoice({ voiceId, url: voice.url })
+  })()
   try {
-    const res = await Promise.race([
-      plugin.installVoice({ voiceId, url: voice.url }),
-      stalled,
-      localAbort,
-    ])
+    const res = await Promise.race([operation, stalled, localAbort])
     onProgress?.({ voiceId, phase: 'done', fraction: 1, ...res })
     return res
   } finally {
