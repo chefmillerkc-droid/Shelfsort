@@ -12,13 +12,20 @@ import java.net.URL
 import java.util.concurrent.CancellationException
 
 /**
- * Downloads a sherpa-onnx Piper voice tarball (.tar.bz2, ~64MB) and
- * extracts it into the voice store:
+ * Extracts a sherpa-onnx Piper voice tarball (.tar.bz2, ~64MB) into
+ * the voice store:
  *   <voiceRoot>/<voiceId>/{*.onnx, tokens.txt, espeak-ng-data/...}
  *
- * Native (not JS) because Android/JS have no bzip2 decoder and pushing
- * ~85MB of base64 through the Capacitor bridge risks OOM. Apache
- * Commons Compress provides pure-Java tar+bzip2.
+ * Since 2026-12-14 (build #36) JS fetch downloads the tarball —
+ * the native HttpURLConnection path below never connected on Casey's
+ * phone while the phone browser fetched the same URL instantly, and
+ * this code audited clean, so the bytes travel the WebView stack.
+ * JS writes <voiceRoot>/.tmp-<voiceId>.tar.bz2 in bounded base64
+ * chunks via Capacitor Filesystem (Directory.Data == filesDir), and
+ * installFromTarball() only extracts: neither JS nor Android ships
+ * bzip2, Apache Commons Compress provides pure-Java tar+bzip2.
+ * install() (native download) is retained but JS never calls it as
+ * a fallback — that would mask the real fetch error.
  *
  * Safety: extraction goes to a staging dir and is renamed into place
  * only after validation (model + tokens + espeak-ng-data present), so
@@ -27,19 +34,16 @@ import java.util.concurrent.CancellationException
  * against zip-slip. The tarball's single top-level folder
  * (vits-piper-<voice>/) is stripped.
  *
- * Progress phases: "connecting" (before/within redirects, no bytes
- * yet), "download" (received/total known), "extract" (received =
- * extracted bytes, total unknown = 0). Casey hit a silent 0% on 5G
- * (2026-12-14): connecting now reports immediately, a stalled socket
- * times out in 30s instead of hanging, a transient failure retries
- * once, and cancelInstall() aborts promptly.
+ * Progress phases: JS emits "connecting"/"download"; this object
+ * emits "extract" (received = extracted bytes, total unknown = 0),
+ * plus "connecting"/"download" on the retained native-download path.
  */
 object VoiceInstaller {
 
-    // Cancel state is a set, never cleared at install start: Casey hit
-    // a dead Cancel (2026-12-14) partly because a cancel issued while
-    // the install was still queued was erased when install() began.
-    // The installing thread removes its own entry in finally.
+    // Cancel state is a set. It is cleared only by the plugin when an
+    // install method is entered (clearCancel, before queueing) and by
+    // the installing thread in finally — never at install() start,
+    // which erased a queued cancel and killed Cancel (2026-12-14).
     private val cancelledVoiceIds =
         java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
     private val connectionLock = Any()
@@ -56,6 +60,18 @@ object VoiceInstaller {
         // connect/read may still take until its timeout. The JS side
         // no longer waits on this call to reset its UI.
         try { conn?.disconnect() } catch (_: Exception) { }
+    }
+
+    /**
+     * Drop any stale cancel flag for [voiceId]. Called by the plugin
+     * synchronously when an install method is entered, before the
+     * work is queued: a cancel issued during the JS download phase
+     * (no native install running to clear it in finally) must not
+     * poison the next attempt, while a cancel after this point —
+     * queued or running — still lands.
+     */
+    fun clearCancel(voiceId: String) {
+        cancelledVoiceIds.remove(voiceId)
     }
 
     private fun checkCancelled(voiceId: String) {
@@ -102,13 +118,43 @@ object VoiceInstaller {
     ): Long {
         voiceRoot.mkdirs()
         val tarball = File(voiceRoot, ".tmp-$voiceId.tar.bz2")
-        val staging = File(voiceRoot, ".staging-$voiceId")
-        val dest = File(voiceRoot, voiceId)
         try {
             // Inside try so finally clears a queued-cancel flag;
             // otherwise every later retry would self-cancel.
             checkCancelled(voiceId)
             download(url, tarball, voiceId, onProgress)
+            return installFromTarball(voiceRoot, voiceId, onProgress)
+        } finally {
+            tarball.delete()
+            cancelledVoiceIds.remove(voiceId)
+        }
+    }
+
+    /**
+     * Extract + validate + rename a tarball JS already downloaded to
+     * <voiceRoot>/.tmp-<voiceId>.tar.bz2. The tarball is always
+     * deleted (finally), success or failure, so a partial/corrupt
+     * download never lingers to be mistaken for a fresh one.
+     *
+     * @return total installed size in bytes
+     * @param onProgress (phase, receivedBytes, totalBytes); phase is
+     *        "extract", received = extracted bytes, total unknown = 0.
+     */
+    fun installFromTarball(
+        voiceRoot: File,
+        voiceId: String,
+        onProgress: (phase: String, received: Long, total: Long) -> Unit,
+    ): Long {
+        voiceRoot.mkdirs()
+        val tarball = File(voiceRoot, ".tmp-$voiceId.tar.bz2")
+        val staging = File(voiceRoot, ".staging-$voiceId")
+        val dest = File(voiceRoot, voiceId)
+        try {
+            checkCancelled(voiceId)
+            check(tarball.isFile && tarball.length() > 0) {
+                "Voice tarball missing or empty: ${tarball.absolutePath} " +
+                    "(JS download did not write it)"
+            }
             staging.deleteRecursively()
             staging.mkdirs()
             extract(tarball, staging, voiceId, onProgress)

@@ -7,20 +7,34 @@
 // plugin is missing) every speaking/downloading call rejects with
 // TtsUnavailableError so the UI can say so plainly.
 //
-// Why download+extract is native, not JS fetch + Capacitor Filesystem:
-// a voice bundle is a ~64MB .tar.bz2. Pushing that through the Capacitor
-// bridge as base64 (~85MB string) risks OOM/jank, and neither JS nor
-// Android ships a bzip2 decoder. The plugin downloads with
-// HttpURLConnection and extracts with Apache Commons Compress, writing
-// straight into the app-private voice store:
+// Download is JS fetch, extract is native (2026-12-14, build #36):
+// the native HttpURLConnection download never connected on Casey's
+// phone (30s guard error) while the phone browser fetched the same
+// GitHub tarball instantly, and the native code audited clean — so
+// the bytes now travel the WebView's network stack, which is proven
+// on that device. JS streams the ~64MB .tar.bz2 and writes it in
+// bounded base64 chunks (multiple-of-3, see streamVoiceTarball)
+// through @capacitor/filesystem into Directory.Data, which on
+// Android IS filesDir — the same directory the plugin's voice store
+// lives in. The plugin then only extracts (Apache Commons Compress;
+// neither JS nor Android ships bzip2) via installVoiceTarball:
+//   filesDir/tts-voices/.tmp-<voiceId>.tar.bz2   (JS-written)
 //   filesDir/tts-voices/<voiceId>/{*.onnx,tokens.txt,espeak-ng-data/}
+// The old native installVoice (HttpURLConnection) stays in the
+// plugin but JS deliberately never calls it as a fallback: a silent
+// fallback to the stack that hangs would mask the real fetch error,
+// which the UI now surfaces verbatim (name/message/HTTP status).
 // That store is SEPARATE from the book cache (lib/cache.js):
 // voices are user-installed, never LRU-evicted by book downloads, and
 // deleting a voice is an explicit user action. See TTS.md.
 //
 // This module is import-safe in Node (tests/tts.test.mjs): Capacitor is
 // only touched via dynamic import inside the native adapter, and the
-// queue engine takes injectable synth/player adapters.
+// queue engine takes injectable synth/player adapters. The one static
+// import, bytesToBase64 from lib/cache.js, is cycle-free (cache.js
+// imports nothing) and Node-safe.
+
+import { bytesToBase64 } from './cache.js'
 
 export const TTS_UNAVAILABLE_MESSAGE =
   'Neural voices need the ShelfSort Android app — they run offline on the phone and are not available in the browser.'
@@ -441,12 +455,6 @@ export async function isVoiceInstalled(voiceId) {
   return installed.some((v) => v.id === voiceId)
 }
 
-/**
- * Download + extract a voice into the native voice store.
- * onProgress({voiceId, receivedBytes, totalBytes, fraction, phase})
- * phase: 'download' | 'extract' | 'done'. Rejects TtsUnavailableError
- * on web — there is no browser voice store and no Google fallback.
- */
 /** Human label for a downloadProgress event (pure; tested). */
 export function formatDownloadProgress(e) {
   if (!e) return ''
@@ -484,9 +492,19 @@ export function createVoiceDownloadGuard({
   let extractStartedAt = null
   let lastExtracted = 0
   let lastExtractAt = null
+  // Last event seen, verbatim, for the stall error: the generic
+  // "could not connect" alone masked WHERE build #36 hung.
+  let lastEvent = { phase: 'connecting', receivedBytes: 0, totalBytes: 0 }
+  const detail = () => {
+    const r = Number(lastEvent.receivedBytes || 0)
+    const t = Number(lastEvent.totalBytes || 0)
+    return ` (last progress: phase=${lastEvent.phase}, ` +
+      `${r}${t > 0 ? ` of ${t}` : ''} bytes)`
+  }
   return {
     note(e, now = Date.now()) {
       if (!e?.phase) return
+      lastEvent = e
       if (e.phase === 'download') {
         phase = 'download'
         const received = Number(e.receivedBytes || 0)
@@ -515,19 +533,19 @@ export function createVoiceDownloadGuard({
     check(now = Date.now()) {
       if (phase === 'connecting' && now - startedAt > connectingMs) {
         return new Error(
-          'Voice download could not connect within 30 seconds. ' +
+          'Voice download could not connect within 30 seconds' + detail() + '. ' +
           'Check your connection and tap Download to retry.',
         )
       }
       if (phase === 'download' && lastByteAt !== null && now - lastByteAt > stallMs) {
         return new Error(
-          'Voice download stalled — no data for 30 seconds. ' +
+          'Voice download stalled — no data for 30 seconds' + detail() + '. ' +
           'Check your connection and tap Download to retry.',
         )
       }
       if (phase === 'extract' && lastExtractAt !== null && now - lastExtractAt > stallMs) {
         return new Error(
-          'Voice install stalled while extracting. Tap Download to retry.',
+          'Voice install stalled while extracting' + detail() + '. Tap Download to retry.',
         )
       }
       return null
@@ -535,50 +553,304 @@ export function createVoiceDownloadGuard({
   }
 }
 
+// ---------------------------------------------------------------------
+// Voice download: JS fetch -> chunked Filesystem write -> native extract
+// (pure helpers first; tested in tests/tts.test.mjs)
+// ---------------------------------------------------------------------
+
+// Bounded bridge chunks: 3 MiB raw -> 4 MiB base64 per appendFile.
+// Multiple of 3 so every non-final chunk's base64 has no padding and
+// appends concatenate into the exact tarball bytes (same rule as
+// cache.js writeBlobChunked, which writes whole Blobs; here the bytes
+// arrive as a stream, so pieces are assembled to chunk size first).
+export const VOICE_WRITE_CHUNK_BYTES = 3 * 1024 * 1024
+
+/** Tarball path inside Directory.Data (= filesDir on Android). */
+export function voiceTarballPath(voiceId) {
+  return `tts-voices/.tmp-${voiceId}.tar.bz2`
+}
+
+/** Progress event, same shape the native download used to emit. */
+export function voiceDownloadProgress(voiceId, receivedBytes, totalBytes) {
+  const total = Number(totalBytes || 0)
+  const received = Number(receivedBytes || 0)
+  return {
+    voiceId,
+    phase: 'download',
+    receivedBytes: received,
+    totalBytes: total,
+    fraction: total > 0 ? Math.min(1, received / total) : -1,
+  }
+}
+
+/**
+ * Real-cause error text for the UI. Build #36 showed only the guard's
+ * generic "could not connect"; now a fetch TypeError, a filesystem
+ * failure, or a native exception (class + message, formatted in
+ * Kotlin) reaches Casey verbatim so the next failure is diagnosable
+ * from the banner alone.
+ */
+export function formatVoiceDownloadError(stage, err) {
+  const detail = `${err?.name || 'Error'}: ${err?.message || err}`
+  if (stage === 'fetch') {
+    return `Voice download failed (fetch ${detail}). ` +
+      'Check your connection and tap Download to retry.'
+  }
+  if (stage === 'write') {
+    return `Voice download failed writing the voice file (${detail}). ` +
+      'Tap Download to retry.'
+  }
+  if (stage === 'extract') {
+    return `Voice install failed (${detail}). Tap Download to retry.`
+  }
+  return `Voice download failed (${detail}). Tap Download to retry.`
+}
+
+/**
+ * Stream tarball bytes to a chunk writer. readChunk() resolves the
+ * next Uint8Array or null at EOF; writeChunk(bytes, isFirst) persists
+ * one assembled chunk. Network pieces are buffered only until a full
+ * chunkBytes (multiple of 3) can be flushed, so peak memory is about
+ * one chunk + one network piece at any tarball size, and awaiting
+ * writeChunk applies backpressure to the reader. onProgress fires
+ * per network piece (guard.note credits real bytes immediately, not
+ * only on flush). Rejects on abort, and on a short read when the
+ * total is known. Returns total received bytes.
+ */
+export async function streamVoiceTarball({
+  voiceId,
+  totalBytes = 0,
+  readChunk,
+  writeChunk,
+  onProgress,
+  signal,
+  chunkBytes = VOICE_WRITE_CHUNK_BYTES,
+}) {
+  if (!(chunkBytes > 0) || chunkBytes % 3 !== 0) {
+    throw new Error('streamVoiceTarball: chunkBytes must be a positive multiple of 3')
+  }
+  const pieces = []
+  let pendingBytes = 0
+  let received = 0
+  let wrote = false
+  const flush = async (count) => {
+    const out = new Uint8Array(count)
+    let offset = 0
+    while (offset < count) {
+      const piece = pieces[0]
+      const take = Math.min(piece.length, count - offset)
+      out.set(piece.subarray(0, take), offset)
+      offset += take
+      if (take === piece.length) pieces.shift()
+      else pieces[0] = piece.subarray(take)
+    }
+    pendingBytes -= count
+    await writeChunk(out, !wrote)
+    wrote = true
+  }
+  for (;;) {
+    if (signal?.aborted) throw signal.reason || new Error('Download cancelled.')
+    const chunk = await readChunk()
+    if (chunk === null || chunk === undefined) break
+    const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk)
+    if (!bytes.length) continue
+    received += bytes.length
+    onProgress?.(voiceDownloadProgress(voiceId, received, totalBytes))
+    pieces.push(bytes)
+    pendingBytes += bytes.length
+    while (pendingBytes >= chunkBytes) await flush(chunkBytes)
+  }
+  // Final partial chunk (its base64 may carry padding — it is last),
+  // or a zero-length first write so the file exists for the
+  // incomplete-download error path / cleanup.
+  if (pendingBytes > 0 || !wrote) await flush(pendingBytes)
+  // Short read only: received > total can legitimately happen if a
+  // server gzip-encodes despite the .bz2 (fetch decompresses, so
+  // bytes exceed content-length) — that tarball is still whole.
+  if (totalBytes > 0 && received < totalBytes) {
+    const err = new Error(
+      `Voice download incomplete: ${received} of ${totalBytes} bytes. ` +
+      'Tap Download to retry.',
+    )
+    err.voiceStage = 'incomplete'
+    throw err
+  }
+  return received
+}
+
 // In-flight downloads by voiceId, so Cancel can reject the JS promise
-// immediately even if the native install call never resolves (blocked
-// socket reads can ignore disconnect()). UI state then resets at once;
-// native cleanup continues in the background.
+// immediately even if a fetch/filesystem/native call never resolves.
+// UI state then resets at once; cleanup continues in the background,
+// and a retry awaits the previous operation's settlement before
+// touching the same tarball path (no delete-vs-write race).
 const activeDownloads = new Map()
 
+/**
+ * Download + extract a voice into the native voice store.
+ * onProgress({voiceId, receivedBytes, totalBytes, fraction, phase})
+ * phase: 'connecting' | 'download' | 'extract' | 'done'. Rejects
+ * TtsUnavailableError on web — no browser voice store, no Google
+ * fallback, and no silent fallback to the native HttpURLConnection
+ * download that hung on build #36: fetch failures surface as-is.
+ */
 export async function downloadVoice(voiceId, onProgress) {
   const voice = getVoice(voiceId)
   if (!voice) throw new Error(`Unknown voice: ${voiceId}`)
-  // Guard, watchdog, and cancel entry start BEFORE any await.
-  // Casey sat at "Connecting…" for a full minute on 2026-12-14 with
-  // no deadline error: previously the watchdog only started after
-  // getNativePlugin() and addListener() resolved, so a hang in
-  // either left the UI (which shows Connecting… immediately) with
-  // no deadline and no working Cancel. The 30s connecting deadline
-  // now covers the whole operation from tap to first byte.
+  const previous = activeDownloads.get(voiceId)
+  // Guard, watchdog, abort controller, and cancel entry start BEFORE
+  // any await, so the 30s connecting deadline and Cancel cover the
+  // whole operation from tap to first byte (Casey sat at
+  // "Connecting…" with neither, 2026-12-14).
   const guard = createVoiceDownloadGuard()
+  const controller = new AbortController()
   let plugin = null
   let handle = null
   let watchdog = null
   let rejectLocal = null
   const localAbort = new Promise((_, reject) => { rejectLocal = reject })
-  const entry = { cancel: () => rejectLocal(new Error('Download cancelled.')) }
+  const entry = {
+    phase: 'connecting',
+    extractStarted: false,
+    settled: null,
+    cancel() {
+      // Reject first, then abort: the race must report the cancel /
+      // guard error, not the AbortError the abort is about to cause.
+      rejectLocal(new Error('Download cancelled.'))
+      controller.abort()
+    },
+  }
   activeDownloads.set(voiceId, entry)
   const stalled = new Promise((_, reject) => {
     watchdog = setInterval(() => {
       const err = guard.check()
       if (err) {
         clearInterval(watchdog)
-        plugin?.cancelInstallVoice?.({ voiceId }).catch(() => {})
         reject(err)
+        controller.abort()
+        // Native cancel only matters once extract is running; before
+        // that the JS abort + partial-file delete is the cleanup,
+        // and a native cancel flag would poison the next retry.
+        if (entry.extractStarted) {
+          plugin?.cancelInstallVoice?.({ voiceId }).catch(() => {})
+        }
       }
     }, 1_000)
   })
+  const emit = (e) => {
+    entry.phase = e.phase
+    guard.note(e)
+    onProgress?.(e)
+  }
   const operation = (async () => {
+    await previous?.settled?.catch(() => {})
     plugin = await getNativePlugin()
     handle = await plugin.addListener('downloadProgress', (e) => {
-      if (e.voiceId === voiceId) {
-        guard.note(e)
-        onProgress?.(e)
-      }
+      if (e.voiceId === voiceId) emit(e)
     })
-    return plugin.installVoice({ voiceId, url: voice.url })
+    const installed = await plugin.listInstalled().catch(() => null)
+    const existing = installed?.voices?.find((v) => v.id === voiceId)
+    if (existing) return { voiceId, sizeBytes: existing.sizeBytes }
+    let Filesystem = null
+    let Directory = null
+    const path = voiceTarballPath(voiceId)
+    try {
+      ;({ Filesystem, Directory } = await import('@capacitor/filesystem'))
+    } catch (err) {
+      throw new Error(formatVoiceDownloadError('write', err))
+    }
+    try {
+      await Filesystem.mkdir({
+        path: 'tts-voices', directory: Directory.Data, recursive: true,
+      }).catch(() => {}) // already-exists is fine; writeFile is recursive too
+      emit({
+        voiceId, phase: 'connecting', receivedBytes: 0, totalBytes: 0, fraction: -1,
+      })
+      let res
+      try {
+        // WebView fetch: redirects (GitHub -> release asset host) are
+        // followed by the browser stack. If this is ever blocked
+        // (e.g. CORS), the TypeError surfaces verbatim below.
+        res = await fetch(voice.url, { signal: controller.signal })
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err
+        throw new Error(formatVoiceDownloadError('fetch', err))
+      }
+      if (!res.ok) {
+        throw new Error(
+          `Voice download failed: HTTP ${res.status}` +
+          `${res.statusText ? ` ${res.statusText}` : ''} ` +
+          `downloading the ${voice.name} voice. Tap Download to retry.`,
+        )
+      }
+      const totalBytes = Number(res.headers?.get?.('content-length')) || 0
+      emit(voiceDownloadProgress(voiceId, 0, totalBytes))
+      let readChunk
+      if (res.body?.getReader) {
+        const reader = res.body.getReader()
+        readChunk = async () => {
+          const { done, value } = await reader.read()
+          return done ? null : value
+        }
+      } else {
+        // No stream reader (very old WebView): whole-body fallback.
+        // No per-chunk progress/guard credit while it loads, so the
+        // stall guard may fire on a slow link — still bounded, and
+        // the write side stays chunked.
+        let buf = null
+        readChunk = async () => {
+          if (buf) return null
+          buf = new Uint8Array(await res.arrayBuffer())
+          return buf
+        }
+      }
+      try {
+        await streamVoiceTarball({
+          voiceId,
+          totalBytes,
+          readChunk,
+          signal: controller.signal,
+          onProgress: emit,
+          writeChunk: async (bytes, isFirst) => {
+            try {
+              const data = bytesToBase64(bytes)
+              if (isFirst) {
+                await Filesystem.writeFile({
+                  path, directory: Directory.Data, data, recursive: true,
+                })
+              } else {
+                await Filesystem.appendFile({ path, directory: Directory.Data, data })
+              }
+            } catch (err) {
+              const wrapped = new Error(formatVoiceDownloadError('write', err))
+              wrapped.voiceStage = 'write'
+              throw wrapped
+            }
+          },
+        })
+      } catch (err) {
+        if (err?.name === 'AbortError' || err?.voiceStage) throw err
+        throw new Error(formatVoiceDownloadError('fetch', err))
+      }
+      if (controller.signal.aborted) throw new Error('Download cancelled.')
+      entry.phase = 'extract'
+      entry.extractStarted = true
+      try {
+        return await plugin.installVoiceTarball({ voiceId })
+      } catch (err) {
+        // Native rejects as "<exception class>: <message>".
+        throw new Error(formatVoiceDownloadError('extract', err))
+      }
+    } catch (err) {
+      // Partial tarball cleanup is JS's job until extract starts;
+      // after that the native installer deletes it in its finally.
+      if (!entry.extractStarted && Filesystem) {
+        await Filesystem.deleteFile({ path, directory: Directory.Data }).catch(() => {})
+      }
+      if (err?.name === 'AbortError') throw new Error('Download cancelled.')
+      throw err
+    }
   })()
+  entry.settled = operation
   try {
     const res = await Promise.race([operation, stalled, localAbort])
     onProgress?.({ voiceId, phase: 'done', fraction: 1, ...res })
@@ -591,9 +863,17 @@ export async function downloadVoice(voiceId, onProgress) {
 }
 
 export async function cancelVoiceDownload(voiceId) {
-  // Reject the JS side first: the Download button must come back even
-  // if native is wedged in a socket read that ignores disconnect().
-  activeDownloads.get(voiceId)?.cancel()
+  // Reject/abort the JS side first: the Download button must come
+  // back even if a fetch or native call is wedged. The operation's
+  // own cleanup deletes the partial tarball.
+  const entry = activeDownloads.get(voiceId)
+  entry?.cancel()
+  // Native cancel only once extract is running (or if no JS download
+  // is tracked, e.g. an orphaned extract): cancelling native during
+  // the JS download would leave a stale cancel flag that the next
+  // install would trip over. installVoiceTarball also clears any
+  // stale flag when it starts, belt and braces.
+  if (entry && !entry.extractStarted) return
   const plugin = await getNativePlugin()
   return plugin.cancelInstallVoice({ voiceId })
 }

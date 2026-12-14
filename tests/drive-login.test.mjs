@@ -4,6 +4,9 @@ import {
   nativeLoginOptions,
   nativeStageError,
   clientIdSuffix,
+  driveAuthScopes,
+  authorizationStageError,
+  isDriveAuthUnavailable,
 } from '../src/lib/drive.js'
 
 const config = {
@@ -44,4 +47,27 @@ test('clientIdSuffix handles missing id', () => {
   assert.equal(clientIdSuffix({ clientId: '' }), '(none set)')
   assert.equal(clientIdSuffix({}), '(none set)')
   assert.equal(clientIdSuffix(config), '…abcdef')
+})
+
+test('AuthorizationClient scopes are both Drive scopes, copied', () => {
+  const scopes = driveAuthScopes(config)
+  assert.deepEqual(scopes, ['drive.readonly', 'drive.file'])
+  scopes.push('mutated')
+  assert.deepEqual(config.positionsScopes, ['drive.readonly', 'drive.file'])
+})
+
+test('AuthorizationClient error labels stage, real cause, suffix only', () => {
+  const err = authorizationStageError(
+    new Error('ApiException [statusCode=10]: DEVELOPER_ERROR'), config)
+  assert.match(err.message, /AuthorizationClient Drive authorization failed/)
+  assert.match(err.message, /statusCode=10/)
+  assert.match(err.message, /webClientId …abcdef/)
+  assert.doesNotMatch(err.message, /1234567890-/)
+})
+
+test('only plugin-absent errors fall back to SocialLogin', () => {
+  assert.equal(isDriveAuthUnavailable(new Error('"ShelfSortDriveAuth" plugin is not implemented on android')), true)
+  assert.equal(isDriveAuthUnavailable(new Error('ShelfSortDriveAuth plugin unavailable (not native)')), true)
+  assert.equal(isDriveAuthUnavailable(new Error('ApiException [statusCode=10]: DEVELOPER_ERROR')), false)
+  assert.equal(isDriveAuthUnavailable(new Error('Drive authorization was cancelled or denied (resultCode=0)')), false)
 })

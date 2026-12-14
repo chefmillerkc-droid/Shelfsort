@@ -137,6 +137,26 @@ info(`copied plugin module -> ${moduleDir}`)
     writeFileSync(mainPath, text)
     info(`MainActivity: registered ShelfSortTtsPlugin (${mainPath})`)
   }
+  // ShelfSortDriveAuth (AuthorizationClient Drive auth, same module).
+  // Separate idempotent patch so existing android/ trees gain it too.
+  let text2 = readFileSync(mainPath, 'utf8')
+  if (!text2.includes('ShelfSortDriveAuthPlugin')) {
+    if (!text2.includes('import com.shelfsort.tts.ShelfSortDriveAuthPlugin;')) {
+      text2 = text2.replace(
+        /(import com\.shelfsort\.tts\.ShelfSortTtsPlugin;\n)/,
+        '$1import com.shelfsort.tts.ShelfSortDriveAuthPlugin;\n',
+      )
+    }
+    text2 = text2.replace(
+      /(registerPlugin\(ShelfSortTtsPlugin\.class\);\n)/,
+      '$1        registerPlugin(ShelfSortDriveAuthPlugin.class);\n',
+    )
+    if (!text2.includes('registerPlugin(ShelfSortDriveAuthPlugin.class)')) {
+      fail(`could not patch ${mainPath} — register ShelfSortDriveAuthPlugin manually`)
+    }
+    writeFileSync(mainPath, text2)
+    info(`MainActivity: registered ShelfSortDriveAuthPlugin (${mainPath})`)
+  }
 }
 
 // 6. sherpa-onnx AAR.

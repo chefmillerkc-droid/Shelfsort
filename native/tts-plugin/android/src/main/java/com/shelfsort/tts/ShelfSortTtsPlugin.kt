@@ -24,9 +24,16 @@ import java.util.concurrent.Executors
  * JS contract (src/lib/tts.js):
  *   getInfo()                          -> {available, engine}
  *   listInstalled()                    -> {voices:[{id,sizeBytes}]}
+ *   installVoiceTarball({voiceId})     -> {voiceId,sizeBytes}
+ *        Extracts filesDir/tts-voices/.tmp-<voiceId>.tar.bz2, which
+ *        JS fetch + Capacitor Filesystem downloaded/wrote (the
+ *        native HttpURLConnection download never connected on
+ *        Casey's phone, build #36). Emits 'downloadProgress' events
+ *        {voiceId,phase:'extract',receivedBytes,totalBytes,fraction}
+ *        and rejects "<exception class>: <message>".
  *   installVoice({voiceId,url})        -> {voiceId,sizeBytes}
- *        + 'downloadProgress' events {voiceId,phase,receivedBytes,
- *          totalBytes,fraction}
+ *        Legacy native download+extract. Retained, but JS never
+ *        calls it — no silent fallback masking the fetch error.
  *   deleteVoice({voiceId})             -> {}
  *   loadVoice({voiceId})               -> {voiceId,sampleRate}
  *   synthesize({text,voiceId,speed})   -> {uri,durationMs,sampleRate}
@@ -158,6 +165,25 @@ class ShelfSortTtsPlugin : Plugin() {
         loadedVoiceId = null
     }
 
+    private fun notifyInstallProgress(
+        voiceId: String, phase: String, received: Long, total: Long,
+    ) {
+        val data = JSObject()
+        data.put("voiceId", voiceId)
+        data.put("phase", phase)
+        data.put("receivedBytes", received)
+        data.put("totalBytes", total)
+        data.put(
+            "fraction",
+            // -1 = indeterminate (connecting/extracting):
+            // JS shows the phase label instead of a fake 0%.
+            if (phase == "download" && total > 0) {
+                received.toDouble() / total.toDouble()
+            } else -1.0,
+        )
+        notifyListeners("downloadProgress", data)
+    }
+
     // -- plugin methods ------------------------------------------------
 
     @PluginMethod
@@ -192,6 +218,54 @@ class ShelfSortTtsPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun installVoiceTarball(call: PluginCall) {
+        val voiceId = call.getString("voiceId")
+        if (voiceId.isNullOrEmpty()) {
+            call.reject("installVoiceTarball needs voiceId")
+            return
+        }
+        if (!installingVoiceIds.add(voiceId)) {
+            call.reject(
+                "java.lang.IllegalStateException: " +
+                    "Voice $voiceId is already installing",
+            )
+            return
+        }
+        // Drop a stale cancel from the JS download phase before
+        // queueing; a cancel from here on (queued or running) lands.
+        VoiceInstaller.clearCancel(voiceId)
+        downloadExecutor.execute {
+            try {
+                val dest = voiceDir(voiceId)
+                if (isInstalled(dest)) {
+                    // Already installed: drop the redundant tarball.
+                    File(voiceRoot(), ".tmp-$voiceId.tar.bz2").delete()
+                    val ret = JSObject()
+                    ret.put("voiceId", voiceId)
+                    ret.put("sizeBytes", dirSize(dest))
+                    call.resolve(ret)
+                    return@execute
+                }
+                val size = VoiceInstaller.installFromTarball(
+                    voiceRoot(), voiceId,
+                ) { phase, received, total ->
+                    notifyInstallProgress(voiceId, phase, received, total)
+                }
+                val ret = JSObject()
+                ret.put("voiceId", voiceId)
+                ret.put("sizeBytes", size)
+                call.resolve(ret)
+            } catch (e: Exception) {
+                // Exception class + message, always: a bare message
+                // (or none) is what made build #36 undiagnosable.
+                call.reject("${e.javaClass.name}: ${e.message ?: "no message"}", e)
+            } finally {
+                installingVoiceIds.remove(voiceId)
+            }
+        }
+    }
+
+    @PluginMethod
     fun installVoice(call: PluginCall) {
         val voiceId = call.getString("voiceId")
         val url = call.getString("url")
@@ -200,9 +274,13 @@ class ShelfSortTtsPlugin : Plugin() {
             return
         }
         if (!installingVoiceIds.add(voiceId)) {
-            call.reject("Voice $voiceId is already downloading")
+            call.reject(
+                "java.lang.IllegalStateException: " +
+                    "Voice $voiceId is already downloading",
+            )
             return
         }
+        VoiceInstaller.clearCancel(voiceId)
         downloadExecutor.execute {
             try {
                 val dest = voiceDir(voiceId)
@@ -214,30 +292,14 @@ class ShelfSortTtsPlugin : Plugin() {
                     return@execute
                 }
                 val size = VoiceInstaller.install(url, voiceRoot(), voiceId) { phase, received, total ->
-                    val data = JSObject()
-                    data.put("voiceId", voiceId)
-                    data.put("phase", phase)
-                    data.put("receivedBytes", received)
-                    data.put("totalBytes", total)
-                    data.put(
-                        "fraction",
-                        // -1 = indeterminate (connecting/extracting):
-                        // JS shows the phase label instead of a fake 0%.
-                        if (phase == "download" && total > 0) {
-                            received.toDouble() / total.toDouble()
-                        } else -1.0,
-                    )
-                    notifyListeners("downloadProgress", data)
+                    notifyInstallProgress(voiceId, phase, received, total)
                 }
                 val ret = JSObject()
                 ret.put("voiceId", voiceId)
                 ret.put("sizeBytes", size)
                 call.resolve(ret)
             } catch (e: Exception) {
-                call.reject(
-                    e.message ?: "Voice download failed (${e.javaClass.simpleName})",
-                    e,
-                )
+                call.reject("${e.javaClass.name}: ${e.message ?: "no message"}", e)
             } finally {
                 installingVoiceIds.remove(voiceId)
             }

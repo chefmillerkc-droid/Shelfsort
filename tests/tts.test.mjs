@@ -13,9 +13,11 @@ import {
   clampPitch,
   clampSpeed,
   createTtsEngine,
+  VOICE_WRITE_CHUNK_BYTES,
   createVoiceDownloadGuard,
   downloadVoice,
   formatDownloadProgress,
+  formatVoiceDownloadError,
   getBookTtsPrefs,
   getBookVoice,
   getTtsSettings,
@@ -25,7 +27,11 @@ import {
   setTtsSettings,
   speakSentences,
   splitSentences,
+  streamVoiceTarball,
+  voiceDownloadProgress,
+  voiceTarballPath,
 } from '../src/lib/tts.js'
+import { bytesToBase64 } from '../src/lib/cache.js'
 
 // ---- sentence splitter ----------------------------------------------
 
@@ -321,4 +327,145 @@ test('download guard: extract progress credited, extract stall errors', () => {
   g.note({ phase: 'extract', receivedBytes: 500 }, 25_000)
   assert.equal(g.check(54_999), null)
   assert.match(g.check(55_001).message, /extracting/)
+})
+
+
+// ---- JS-fetch voice download (build #36 route) ------------------------
+
+test('voice tarball path + write chunk size (multiple of 3)', () => {
+  assert.equal(
+    voiceTarballPath('en_US-amy-medium'),
+    'tts-voices/.tmp-en_US-amy-medium.tar.bz2',
+  )
+  assert.equal(VOICE_WRITE_CHUNK_BYTES % 3, 0)
+  assert.ok(VOICE_WRITE_CHUNK_BYTES >= 1024 * 1024)
+})
+
+test('streamVoiceTarball: irregular pieces assemble to exact chunks', async () => {
+  const original = Uint8Array.from({ length: 100 }, (_, i) => (i * 37) % 256)
+  const pieceSizes = [1, 2, 5, 40, 7, 13, 32] // sums to 100
+  let offset = 0
+  const writes = []
+  const progress = []
+  const received = await streamVoiceTarball({
+    voiceId: 'en_US-amy-medium',
+    totalBytes: original.length,
+    chunkBytes: 12,
+    readChunk: async () => {
+      if (offset >= original.length) return null
+      const size = pieceSizes.shift() ?? original.length - offset
+      const piece = original.subarray(offset, offset + size)
+      offset += size
+      return piece
+    },
+    writeChunk: async (bytes, isFirst) => writes.push({ bytes, isFirst }),
+    onProgress: (e) => progress.push(e),
+  })
+  assert.equal(received, 100)
+  // Full 12-byte chunks (multiple of 3), then the 4-byte remainder.
+  assert.deepEqual(writes.map((w) => w.bytes.length), [12, 12, 12, 12, 12, 12, 12, 12, 4])
+  assert.deepEqual(writes.map((w) => w.isFirst),
+    [true, false, false, false, false, false, false, false, false])
+  const joined = Buffer.concat(writes.map((w) => Buffer.from(w.bytes)))
+  assert.deepEqual(joined, Buffer.from(original))
+  // Base64 appends concatenate to the exact file: no padding except
+  // possibly the final chunk, and the whole decodes byte-identical.
+  const b64 = writes.map((w) => bytesToBase64(w.bytes)).join('')
+  assert.ok(writes.slice(0, -1).every((w) => !bytesToBase64(w.bytes).includes('=')))
+  assert.deepEqual(Buffer.from(b64, 'base64'), Buffer.from(original))
+  // Progress per network piece, same shape as the native events.
+  assert.equal(progress.length, 7)
+  assert.deepEqual(progress.at(-1), {
+    voiceId: 'en_US-amy-medium', phase: 'download',
+    receivedBytes: 100, totalBytes: 100, fraction: 1,
+  })
+  assert.ok(progress.every((e, i) => i === 0 || e.receivedBytes > progress[i - 1].receivedBytes))
+})
+
+test('streamVoiceTarball: unknown total, incomplete, abort, bad chunk', async () => {
+  assert.deepEqual(voiceDownloadProgress('v', 5, 0), {
+    voiceId: 'v', phase: 'download', receivedBytes: 5, totalBytes: 0, fraction: -1,
+  })
+  const onePiece = (bytes) => {
+    let sent = false
+    return async () => (sent ? null : ((sent = true), bytes))
+  }
+  // Short read against a known total rejects as incomplete.
+  await assert.rejects(
+    () => streamVoiceTarball({
+      voiceId: 'v', totalBytes: 10, chunkBytes: 6,
+      readChunk: onePiece(new Uint8Array([1, 2, 3])),
+      writeChunk: async () => {},
+    }),
+    (err) => err.voiceStage === 'incomplete' && /3 of 10 bytes/.test(err.message),
+  )
+  // Abort before/during the stream rejects with the abort reason.
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(
+    () => streamVoiceTarball({
+      voiceId: 'v', totalBytes: 0, chunkBytes: 6, signal: controller.signal,
+      readChunk: onePiece(new Uint8Array([1])),
+      writeChunk: async () => {},
+    }),
+    (err) => err.name === 'AbortError',
+  )
+  await assert.rejects(
+    () => streamVoiceTarball({
+      voiceId: 'v', chunkBytes: 10,
+      readChunk: async () => null, writeChunk: async () => {},
+    }),
+    /multiple of 3/,
+  )
+  // Empty body, unknown total: one zero-length first write, resolves 0.
+  const writes = []
+  const n = await streamVoiceTarball({
+    voiceId: 'v', totalBytes: 0, chunkBytes: 6,
+    readChunk: async () => null,
+    writeChunk: async (bytes, isFirst) => writes.push([bytes.length, isFirst]),
+  })
+  assert.equal(n, 0)
+  assert.deepEqual(writes, [[0, true]])
+})
+
+test('voice download errors surface the real cause', () => {
+  const fetchErr = new TypeError('Failed to fetch')
+  assert.match(
+    formatVoiceDownloadError('fetch', fetchErr),
+    /fetch TypeError: Failed to fetch/,
+  )
+  // Native extract rejects arrive as "<exception class>: <message>".
+  const nativeErr = new Error('java.io.IOException: Voice tarball missing or empty')
+  assert.match(
+    formatVoiceDownloadError('extract', nativeErr),
+    /Voice install failed \(Error: java\.io\.IOException: Voice tarball missing/,
+  )
+  assert.match(
+    formatVoiceDownloadError('write', new Error('ENOSPC')),
+    /writing the voice file \(Error: ENOSPC\)/,
+  )
+})
+
+test('download guard: stall error carries last phase and bytes', () => {
+  const g = createVoiceDownloadGuard({ startedAt: 0 })
+  g.note({ phase: 'download', receivedBytes: 12345, totalBytes: 67890 }, 1_000)
+  assert.match(
+    g.check(31_001).message,
+    /stalled.*phase=download, 12345 of 67890 bytes/,
+  )
+  const c = createVoiceDownloadGuard({ startedAt: 0 })
+  assert.match(
+    c.check(30_001).message,
+    /could not connect within 30 seconds \(last progress: phase=connecting, 0 bytes\)/,
+  )
+})
+
+test('download route: JS fetch + installVoiceTarball, no native fallback', () => {
+  const src = readFileSync(new URL('../src/lib/tts.js', import.meta.url), 'utf8')
+  assert.ok(src.includes('fetch(voice.url'))
+  assert.ok(src.includes('plugin.installVoiceTarball({ voiceId })'))
+  // The legacy native download must not be called from JS: a silent
+  // fallback would mask the fetch error (build #36 decision).
+  assert.ok(!/plugin\.installVoice\(/.test(src))
+  assert.ok(src.includes("from './cache.js'")) // bytesToBase64, cycle-free
 })

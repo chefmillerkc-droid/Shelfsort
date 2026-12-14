@@ -226,7 +226,74 @@ export function nativeStageError(stage, err, config) {
   )
 }
 
-async function signInNative(config) {
+
+// --- Native AuthorizationClient path (primary, 2026-12-14) -----------
+// Credential Manager Step 1 [16] failed for both of Casey's accounts
+// with console verified, so native sign-in now tries the
+// ShelfSortDriveAuth plugin first: AuthorizationClient.authorize()
+// shows its own account picker + Drive consent and returns an access
+// token, no Credential Manager reauth pairing. SocialLogin two-step
+// remains only as fallback when the plugin is absent from the build.
+
+export function driveAuthScopes(config) {
+  return [...config.positionsScopes]
+}
+
+export function authorizationStageError(err, config) {
+  return new DriveError(
+    `AuthorizationClient Drive authorization failed: ${err?.message || err} ` +
+    `[webClientId ${clientIdSuffix(config)}] This bypasses Credential ` +
+    'Manager; check test users / restricted drive.readonly in Testing ' +
+    'and that the account granted Drive access on the consent screen.',
+  )
+}
+
+// Plugin-absent signals only — a real authorization failure (denied
+// consent, ApiException status) must surface, not silently fall back
+// to the Credential Manager path already proven broken on device.
+export function isDriveAuthUnavailable(err) {
+  const msg = String(err?.message || err || '')
+  return /not implemented|unavailable|no such plugin|plugin.*not.*(found|registered)/i.test(msg)
+}
+
+async function getDriveAuthPlugin() {
+  const core = await import('@capacitor/core')
+  if (!core.Capacitor?.isNativePlatform?.()) {
+    throw new Error('ShelfSortDriveAuth plugin unavailable (not native)')
+  }
+  return core.registerPlugin('ShelfSortDriveAuth')
+}
+
+async function signInNativeAuthorizationClient(config, pluginFactory = getDriveAuthPlugin) {
+  const plugin = await pluginFactory()
+  let result
+  try {
+    result = await plugin.authorize({ scopes: driveAuthScopes(config) })
+  } catch (err) {
+    if (isDriveAuthUnavailable(err)) throw err
+    throw authorizationStageError(err, config)
+  }
+  const accessToken = result?.accessToken
+  if (!accessToken) {
+    throw authorizationStageError(new Error('returned no access token'), config)
+  }
+  const granted = Array.isArray(result.grantedScopes) && result.grantedScopes.length
+    ? result.grantedScopes.join(' ')
+    : config.positionsScopes.join(' ')
+  setAccessToken(accessToken, { expiresInSec: 3600, scope: granted })
+  // Identity for UI display; Drive scopes don't include userinfo, so
+  // this is best-effort and never blocks a working token.
+  let profile = null
+  try {
+    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    })
+    if (res.ok) profile = await res.json()
+  } catch { /* token already stored; profile is cosmetic */ }
+  return { accessToken, scope: token.scope, profile }
+}
+
+async function signInNativeSocialLogin(config) {
   let SocialLogin
   try {
     ;({ SocialLogin } = await import('@capgo/capacitor-social-login'))
@@ -289,6 +356,17 @@ async function signInNative(config) {
     scope: config.positionsScopes.join(' '),
   })
   return { accessToken, scope: token.scope }
+}
+
+async function signInNative(config) {
+  try {
+    return await signInNativeAuthorizationClient(config)
+  } catch (err) {
+    if (!isDriveAuthUnavailable(err)) throw err
+    // Plugin absent from this build: fall back to the SocialLogin
+    // two-step (labels its own Step 1/Step 2 failures).
+    return signInNativeSocialLogin(config)
+  }
 }
 
 export const signInForPositionsSync = (opts) => signIn({ ...opts, positionsSync: true })

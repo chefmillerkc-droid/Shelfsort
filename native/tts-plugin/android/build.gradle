@@ -45,4 +45,7 @@ dependencies {
     // Pure-Java tar + bzip2 for voice bundle extraction (Android has
     // no bzip2 decoder). ~1MB.
     implementation 'org.apache.commons:commons-compress:1.26.2'
+    // AuthorizationClient for ShelfSortDriveAuth (Drive scopes without
+    // Credential Manager). Version matches @capgo/capacitor-social-login.
+    implementation 'com.google.android.gms:play-services-auth:21.4.0'
 }
