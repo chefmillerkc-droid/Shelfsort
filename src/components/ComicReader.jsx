@@ -11,8 +11,10 @@
 //
 // Memory discipline (Casey's bug: comics wouldn't load; Spawn
 // volumes are 250-430MB, Hellblazer ~500MB): the archive is parsed
-// for its page INDEX only, then only the current page ±1 are ever
-// extracted to object URLs; URLs outside that window are revoked.
+// for its page INDEX only, then only a window around the current
+// page (2 behind, 6 ahead — widened 2026-12-14 after Casey hit the
+// extraction spinner tapping through fast) is extracted to object
+// URLs; URLs outside that window are revoked.
 // The whole archive is never extracted. One honest caveat: the
 // existing lib/comic API takes the archive as a single ArrayBuffer
 // and getComicPageBlob re-opens the archive per page, so the
@@ -27,6 +29,7 @@
 // node_modules at build time — no committed binaries, no CDN.
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { parseComic, getComicPageBlob } from '../lib/comic.js'
+import { detectPanels, panelTransform } from '../lib/panels.js'
 import { pageTurnHaptic } from '../lib/haptics.js'
 import './comic.css'
 
@@ -43,7 +46,7 @@ import './comic.css'
 // - 2 fingers: pinch zoom (1x-5x) + pan. 1 finger while zoomed: pan.
 // - Wheel (desktop): zoom. Transform resets when resetKey changes
 //   (page change), so every page opens full-page-fit.
-export function useZoomPan({ onNext, onPrev, onCenterTap, resetKey }) {
+export function useZoomPan({ onNext, onPrev, onCenterTap, resetKey, locked = false, onZoomGesture }) {
   const [transform, setTransform] = useState({ scale: 1, x: 0, y: 0 })
   const tRef = useRef(transform)
   const stageRef = useRef(null)
@@ -51,8 +54,8 @@ export function useZoomPan({ onNext, onPrev, onCenterTap, resetKey }) {
   const gesture = useRef(null)
   const lastCenterTap = useRef(0)
   const centerTimer = useRef(null)
-  const cbRef = useRef({ onNext, onPrev, onCenterTap })
-  cbRef.current = { onNext, onPrev, onCenterTap }
+  const cbRef = useRef({ onNext, onPrev, onCenterTap, onZoomGesture, locked })
+  cbRef.current = { onNext, onPrev, onCenterTap, onZoomGesture, locked }
 
   const apply = useCallback((next, rect) => {
     const scale = Math.min(5, Math.max(1, next.scale))
@@ -70,6 +73,14 @@ export function useZoomPan({ onNext, onPrev, onCenterTap, resetKey }) {
   }, [])
 
   const reset = useCallback(() => apply({ scale: 1, x: 0, y: 0 }), [apply])
+  // Guided view drives the transform itself (panel fit can need a
+  // larger pan offset than the pinch clamp allows), so it gets an
+  // unclamped setter; `locked` stops gestures fighting it.
+  const applyExternal = useCallback((next) => {
+    const t = { scale: Math.min(5, Math.max(0.5, next.scale)), x: next.x, y: next.y }
+    tRef.current = t
+    setTransform(t)
+  }, [])
   useEffect(() => { reset() }, [resetKey, reset])
   useEffect(() => () => clearTimeout(centerTimer.current), [])
 
@@ -98,6 +109,11 @@ export function useZoomPan({ onNext, onPrev, onCenterTap, resetKey }) {
       const pts = [...pointers.current.values()]
       if (pts.length === 2) {
         clearTimeout(centerTimer.current)
+        if (cbRef.current.locked) {
+          gesture.current = { pinched: true, lockedPinch: true }
+          cbRef.current.onZoomGesture?.()
+          return
+        }
         gesture.current = {
           pinched: true,
           dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y),
@@ -121,6 +137,7 @@ export function useZoomPan({ onNext, onPrev, onCenterTap, resetKey }) {
       const rect = e.currentTarget.getBoundingClientRect()
       const g = gesture.current
       const pts = [...pointers.current.values()]
+      if (g.pinched && g.lockedPinch) return
       if (g.pinched && pts.length === 2) {
         const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)
         const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 }
@@ -130,6 +147,7 @@ export function useZoomPan({ onNext, onPrev, onCenterTap, resetKey }) {
           y: g.y0 + (mid.y - g.mid.y),
         }, rect)
       } else if (!g.pinched && pts.length === 1) {
+        if (cbRef.current.locked) { g.lastX = e.clientX; g.lastY = e.clientY; return }
         const t = tRef.current
         if (t.scale > 1.001) {
           apply({ scale: t.scale, x: t.x + (e.clientX - g.lastX), y: t.y + (e.clientY - g.lastY) }, rect)
@@ -169,22 +187,24 @@ export function useZoomPan({ onNext, onPrev, onCenterTap, resetKey }) {
     const dy = e.clientY - g.startY
     const dur = performance.now() - g.startT
     const zoomed = tRef.current.scale > 1.001
-    if (!cancelled && !zoomed && Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-      reset()
+    const locked = cbRef.current.locked
+    if (!cancelled && (locked || !zoomed) && Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (!locked) reset()
       if (dx < 0) cbRef.current.onNext?.()
       else cbRef.current.onPrev?.()
       return
     }
     if (!cancelled && Math.hypot(dx, dy) < 10 && dur < 350) {
       const relX = (e.clientX - rect.left) / rect.width
-      if (!zoomed && relX < 0.3) { cbRef.current.onPrev?.(); return }
-      if (!zoomed && relX > 0.7) { cbRef.current.onNext?.(); return }
+      if ((locked || !zoomed) && relX < 0.3) { cbRef.current.onPrev?.(); return }
+      if ((locked || !zoomed) && relX > 0.7) { cbRef.current.onNext?.(); return }
       // Centre (or anywhere while zoomed): double-tap zoom, else chrome.
       const now = performance.now()
       if (now - lastCenterTap.current < 320) {
         clearTimeout(centerTimer.current)
         lastCenterTap.current = 0
-        if (zoomed) reset()
+        if (locked) cbRef.current.onZoomGesture?.()
+        else if (zoomed) reset()
         else {
           const px = e.clientX - (rect.left + rect.width / 2)
           const py = e.clientY - (rect.top + rect.height / 2)
@@ -197,10 +217,10 @@ export function useZoomPan({ onNext, onPrev, onCenterTap, resetKey }) {
       }
       return
     }
-    if (!zoomed) reset() // snap back an uncommitted drag
+    if (!zoomed && !locked) reset() // snap back an uncommitted drag
   }
 
-  return { transform, handlers, stageRef, reset }
+  return { transform, handlers, stageRef, reset, applyExternal }
 }
 
 export function friendlyComicError(err, filename) {
@@ -237,10 +257,17 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
   const [pageNames, setPageNames] = useState([])
   const [page, setPage] = useState(0)
   const [chrome, setChrome] = useState(true)
+  const [guided, setGuided] = useState(false)
+  const [panelIdx, setPanelIdx] = useState(0)
+  const [imgInfo, setImgInfo] = useState(null) // { page, width, height }
+  const [stageSize, setStageSize] = useState(null)
   const [, force] = useReducer((n) => n + 1, 0)
 
   const bufferRef = useRef(null)
-  const cacheRef = useRef(new Map()) // index -> object URL (current ±1 only)
+  const cacheRef = useRef(new Map()) // index -> object URL (window: -2..+6)
+  const panelsRef = useRef(new Map()) // index -> detected panel rects
+  const detectingRef = useRef(new Set())
+  const pendingLastRef = useRef(false) // prev-page jump wants last panel
   const inflightRef = useRef(new Set())
   const pageRef = useRef(0)
   pageRef.current = page
@@ -249,9 +276,8 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
   const pageCount = pageNames.length
 
   const pruneCache = useCallback(() => {
-    const keep = new Set([pageRef.current - 1, pageRef.current, pageRef.current + 1])
     for (const [idx, url] of cacheRef.current) {
-      if (!keep.has(idx)) {
+      if (idx < pageRef.current - 2 || idx > pageRef.current + 6) {
         URL.revokeObjectURL(url)
         cacheRef.current.delete(idx)
       }
@@ -261,6 +287,7 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
   const ensurePage = useCallback(async (idx, names) => {
     if (idx < 0 || idx >= names.length) return
     if (cacheRef.current.has(idx) || inflightRef.current.has(idx)) return
+    if (idx < pageRef.current - 2 || idx > pageRef.current + 6) return // stale prefetch
     const gen = genRef.current
     inflightRef.current.add(idx)
     try {
@@ -319,11 +346,13 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
     pruneCache()
     let alive = true
     ;(async () => {
-      await ensurePage(page, pageNames)
-      if (!alive) return
-      await ensurePage(page + 1, pageNames)
-      if (!alive) return
-      await ensurePage(page - 1, pageNames)
+      // Current first, then ahead (reading direction), then behind.
+      // Sequential: one extraction at a time, background ones never
+      // block the current page (it is awaited first).
+      for (const off of [0, 1, -1, 2, 3, 4, 5, 6, -2]) {
+        if (!alive) return
+        await ensurePage(page + off, pageNames)
+      }
     })()
     return () => { alive = false }
   }, [status, page, pageNames, ensurePage, pruneCache])
@@ -347,36 +376,164 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
     setPage(clamped)
   }, [pageCount])
 
-  const { transform, handlers, stageRef } = useZoomPan({
-    onNext: () => goTo(pageRef.current + 1, { haptic: true }),
-    onPrev: () => goTo(pageRef.current - 1, { haptic: true }),
+  // Guided view: next/prev step panel-by-panel, crossing page
+  // boundaries at the ends. Panel rects are detected per page and
+  // cached; a page whose detection fell back to one full-page rect
+  // simply turns like normal.
+  const guidedRef = useRef(false)
+  guidedRef.current = guided
+  const panelRef = useRef(0)
+  panelRef.current = panelIdx
+
+  const navNext = useCallback(() => {
+    if (guidedRef.current) {
+      const panels = panelsRef.current.get(pageRef.current)
+      if (panels && panelRef.current < panels.length - 1) {
+        pageTurnHaptic()
+        setPanelIdx(panelRef.current + 1)
+        return
+      }
+      setPanelIdx(0)
+    }
+    goTo(pageRef.current + 1, { haptic: true })
+  }, [goTo])
+
+  const navPrev = useCallback(() => {
+    if (guidedRef.current) {
+      if (panelRef.current > 0) {
+        pageTurnHaptic()
+        setPanelIdx(panelRef.current - 1)
+        return
+      }
+      if (pageRef.current > 0) {
+        const prev = panelsRef.current.get(pageRef.current - 1)
+        if (prev) setPanelIdx(prev.length - 1)
+        else { pendingLastRef.current = true; setPanelIdx(0) }
+      }
+    }
+    goTo(pageRef.current - 1, { haptic: true })
+  }, [goTo])
+
+  const { transform, handlers, stageRef, reset, applyExternal } = useZoomPan({
+    onNext: navNext,
+    onPrev: navPrev,
     onCenterTap: () => setChrome((c) => !c),
     resetKey: page,
+    locked: guided,
+    // Pinch / double-tap in guided view exits to full page.
+    onZoomGesture: () => { setGuided(false); reset() },
   })
+
+  const toggleGuided = useCallback(() => {
+    setGuided((g) => {
+      if (!g) setPanelIdx(0)
+      else reset()
+      return !g
+    })
+  }, [reset])
+
+  // Stage size for panel-fit math.
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver(() => {
+      const r = el.getBoundingClientRect()
+      setStageSize({ width: r.width, height: r.height })
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [stageRef])
+
+  const currentUrlEarly = cacheRef.current.get(page)
+
+  // Detect panels for the current page (guided only, cached).
+  useEffect(() => {
+    if (!guided || status !== 'ready' || !currentUrlEarly) return
+    if (panelsRef.current.has(page) || detectingRef.current.has(page)) return
+    detectingRef.current.add(page)
+    const img = new Image()
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, 480 / img.naturalWidth)
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        panelsRef.current.set(page, detectPanels(pixels))
+      } catch {
+        panelsRef.current.set(page, [{ x: 0, y: 0, w: 1, h: 1 }])
+      }
+      detectingRef.current.delete(page)
+      if (pendingLastRef.current && pageRef.current === page) {
+        pendingLastRef.current = false
+        setPanelIdx(panelsRef.current.get(page).length - 1)
+      }
+      force()
+    }
+    img.onerror = () => {
+      detectingRef.current.delete(page)
+      panelsRef.current.set(page, [{ x: 0, y: 0, w: 1, h: 1 }])
+      force()
+    }
+    img.src = currentUrlEarly
+  }, [guided, status, page, currentUrlEarly])
+
+  const panels = guided ? panelsRef.current.get(page) : null
+  const panel = panels ? panels[Math.min(panelIdx, panels.length - 1)] : null
+
+  // Drive the transform to the current panel.
+  useEffect(() => {
+    if (!guided || !panel || !stageSize || !imgInfo || imgInfo.page !== page) return
+    applyExternal(panelTransform(panel, stageSize, imgInfo))
+  }, [guided, panel, stageSize, imgInfo, page, applyExternal])
 
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === 'Escape') onClose?.()
-      else if (e.key === 'ArrowRight' || e.key === ' ') goTo(pageRef.current + 1, { haptic: true })
-      else if (e.key === 'ArrowLeft') goTo(pageRef.current - 1, { haptic: true })
+      else if (e.key === 'ArrowRight' || e.key === ' ') navNext()
+      else if (e.key === 'ArrowLeft') navPrev()
+      else if (e.key === 'g' || e.key === 'G') toggleGuided()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [goTo, onClose])
+  }, [navNext, navPrev, toggleGuided, onClose])
 
   const currentUrl = cacheRef.current.get(page)
+
+  // Dim-everything-but-the-panel overlay, in stage coordinates.
+  let focusStyle = null
+  if (guided && panel && panels.length > 1 && stageSize && imgInfo && imgInfo.page === page) {
+    const t = panelTransform(panel, stageSize, imgInfo)
+    const px = (stageSize.width - t.dw) / 2 + panel.x * t.dw
+    const py = (stageSize.height - t.dh) / 2 + panel.y * t.dh
+    focusStyle = {
+      left: stageSize.width / 2 + (px - stageSize.width / 2) * t.scale + t.x,
+      top: stageSize.height / 2 + (py - stageSize.height / 2) * t.scale + t.y,
+      width: panel.w * t.dw * t.scale,
+      height: panel.h * t.dh * t.scale,
+    }
+  }
 
   return (
     <div className="cr-reader" role="dialog" aria-label={title}>
       <div className="cr-stage" ref={stageRef} {...handlers}>
         {status === 'ready' && currentUrl && (
           <div
-            className="cr-page-wrap"
+            className={`cr-page-wrap${guided ? ' cr-guided' : ''}`}
             style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` }}
           >
-            <img className="cr-page-img" src={currentUrl} alt={`Page ${page + 1} of ${pageCount}`} draggable={false} />
+            <img
+              className="cr-page-img" src={currentUrl} alt={`Page ${page + 1} of ${pageCount}`}
+              draggable={false}
+              onLoad={(e) => setImgInfo({
+                page, width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight,
+              })}
+            />
           </div>
         )}
+        {focusStyle && <div className="cr-panel-focus" style={focusStyle} />}
         {status === 'ready' && !currentUrl && (
           <div className="cr-message">
             <div className="cr-spinner" />
@@ -402,18 +559,28 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
       <div className={`cr-chrome cr-chrome-top${chrome ? '' : ' cr-chrome-hidden'}`}>
         <button type="button" className="cr-btn" aria-label="Close" onClick={() => onClose?.()}>←</button>
         <div className="cr-title">{title}</div>
+        <button
+          type="button"
+          className={`cr-btn${guided ? ' cr-btn-active' : ''}`}
+          aria-label="Toggle panel-by-panel guided view"
+          aria-pressed={guided}
+          onClick={toggleGuided}
+        >▦ Guided</button>
       </div>
       <div className={`cr-chrome cr-chrome-bottom${chrome ? '' : ' cr-chrome-hidden'}`}>
         <button
-          type="button" className="cr-btn" aria-label="Previous page"
-          disabled={page <= 0} onClick={() => goTo(page - 1, { haptic: true })}
+          type="button" className="cr-btn" aria-label={guided ? 'Previous panel' : 'Previous page'}
+          disabled={page <= 0 && (!guided || panelIdx <= 0)} onClick={navPrev}
         >‹</button>
         <div className="cr-indicator" aria-live="polite">
-          <span className="cr-accent">{pageCount ? page + 1 : 0}</span> / {pageCount}
+          {guided && panels
+            ? <>panel <span className="cr-accent">{Math.min(panelIdx, panels.length - 1) + 1}</span>/{panels.length} · {page + 1}/{pageCount}</>
+            : <><span className="cr-accent">{pageCount ? page + 1 : 0}</span> / {pageCount}</>}
         </div>
         <button
-          type="button" className="cr-btn" aria-label="Next page"
-          disabled={page >= pageCount - 1} onClick={() => goTo(page + 1, { haptic: true })}
+          type="button" className="cr-btn" aria-label={guided ? 'Next panel' : 'Next page'}
+          disabled={page >= pageCount - 1 && (!guided || !panels || panelIdx >= panels.length - 1)}
+          onClick={navNext}
         >›</button>
       </div>
     </div>

@@ -114,7 +114,19 @@
   -webkit-user-select: none;
 }
 .ss-curl-under, .ss-curl-top { position: absolute; inset: 0; }
-.ss-curl-top { backface-visibility: hidden; will-change: transform; }
+.ss-curl-top { will-change: clip-path; }
+/* Back-of-page flap: mirrored copy of the turning page, clipped to
+   the turned-over strip between dragged edge and fold. */
+.ss-curl-flap {
+  position: absolute; top: 0; bottom: 0;
+  overflow: hidden;
+  will-change: left, width;
+  box-shadow: -18px 0 28px rgba(0,0,0,.45);
+}
+.ss-curl-flap-inner {
+  position: relative; height: 100%;
+  transform-origin: 0 50%;
+}
 .ss-curl-shade, .ss-curl-cast { position: absolute; inset: 0; pointer-events: none; }
 
 /* Page layers are OPAQUE in the theme colour — a transparent turning

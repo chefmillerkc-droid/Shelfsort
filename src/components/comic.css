@@ -148,3 +148,19 @@
   z-index: 2;
   pointer-events: none;
 }
+
+/* --- guided (panel-by-panel) view --------------------------------- */
+.cr-page-wrap.cr-guided { transition: transform 0.45s ease; }
+.cr-panel-focus {
+  position: absolute;
+  border: 2px solid rgba(138, 180, 248, 0.65);
+  border-radius: 4px;
+  box-shadow: 0 0 0 9999px rgba(8, 9, 12, 0.55);
+  pointer-events: none;
+  transition: left 0.45s ease, top 0.45s ease, width 0.45s ease, height 0.45s ease;
+  z-index: 1;
+}
+.cr-btn-active {
+  background: rgba(138, 180, 248, 0.35);
+  border-color: rgba(138, 180, 248, 0.7);
+}
