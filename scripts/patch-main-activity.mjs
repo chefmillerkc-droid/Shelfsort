@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import com.shelfsort.tts.ShelfSortTtsPlugin;
+import com.shelfsort.tts.ShelfSortDriveAuthPlugin;
 import ee.forgr.capacitor.social.login.ModifiedMainActivityForSocialLoginPlugin;
 
 public class MainActivity extends BridgeActivity
@@ -22,6 +23,7 @@ public class MainActivity extends BridgeActivity
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ShelfSortTtsPlugin.class);
+        registerPlugin(ShelfSortDriveAuthPlugin.class);
         super.onCreate(savedInstanceState);
     }
 
@@ -31,5 +33,11 @@ public class MainActivity extends BridgeActivity
     }
 }
 `
+for (const cls of ['ShelfSortTtsPlugin', 'ShelfSortDriveAuthPlugin']) {
+  if (!java.includes(`registerPlugin(${cls}.class)`)) {
+    console.error(`DriveAuth registration missing: ${cls} not registered in MainActivity template`)
+    process.exit(1)
+  }
+}
 writeFileSync(path, java)
-console.log('patched MainActivity (social-login marker + TTS plugin)')
+console.log('patched MainActivity (social-login marker + TTS + DriveAuth plugins)')

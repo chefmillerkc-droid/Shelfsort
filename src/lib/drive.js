@@ -513,14 +513,12 @@ let nativeSignInInFlight = null
 async function signInNative(config, onStage) {
   if (nativeSignInInFlight) return nativeSignInInFlight
   nativeSignInInFlight = (async () => {
-    try {
-      return await signInNativeAuthorizationClient(config, { onStage })
-    } catch (err) {
-      if (!isDriveAuthUnavailable(err)) throw err
-      // Plugin absent from this build: fall back to the SocialLogin
-      // two-step (labels its own Step 1/Step 2 failures).
-      return signInNativeSocialLogin(config, onStage)
-    }
+    // NO SocialLogin fallback: Credential Manager Step 1 failed [16]
+    // for both accounts on device, and falling back masked the real
+    // DriveAuth cause (Casey 2026-12-14 6:09am CT: plugin registration
+    // missing from APK -> unavailable -> Step 1 [16] shown instead).
+    // Surface the DriveAuth stage error verbatim.
+    return signInNativeAuthorizationClient(config, { onStage })
   })()
   try {
     return await nativeSignInInFlight

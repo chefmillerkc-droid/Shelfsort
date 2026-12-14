@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -72,7 +73,7 @@ test('AuthorizationClient error labels stage, real cause, suffix only', () => {
   assert.doesNotMatch(err.message, /1234567890-/)
 })
 
-test('only plugin-absent errors fall back to SocialLogin', () => {
+test('plugin-absent classification (no SocialLogin fallback remains)', () => {
   assert.equal(isDriveAuthUnavailable(new Error('"ShelfSortDriveAuth" plugin is not implemented on android')), true)
   assert.equal(isDriveAuthUnavailable(new Error('ShelfSortDriveAuth plugin unavailable (not native)')), true)
   assert.equal(isDriveAuthUnavailable(new Error('ApiException [statusCode=10]: DEVELOPER_ERROR')), false)
@@ -220,4 +221,12 @@ test('getDriveAuthPlugin is synchronous (web: throws unavailable, no promise)', 
     () => getDriveAuthPlugin(),
     (err) => isDriveAuthUnavailable(err),
   )
+})
+
+test('no SocialLogin fallback in signInNative (DriveAuth error surfaces verbatim)', () => {
+  const src = readFileSync(new URL('../src/lib/drive.js', import.meta.url), 'utf8')
+  const native = src.slice(src.indexOf('async function signInNative('))
+  assert.doesNotMatch(native, /signInNativeSocialLogin\(config/)
+  const patch = readFileSync(new URL('../scripts/patch-main-activity.mjs', import.meta.url), 'utf8')
+  assert.match(patch, /registerPlugin\(ShelfSortDriveAuthPlugin\.class\)/)
 })

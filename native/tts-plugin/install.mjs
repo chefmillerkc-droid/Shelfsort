@@ -215,4 +215,24 @@ if (fetchSherpa || process.env.SHERPA_AAR_URL) {
   )
 }
 
+// final registration check: both plugins must be registered
+{
+  const javaRoot = join(androidDir, 'app', 'src', 'main', 'java')
+  const findMain = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, entry.name)
+      if (entry.isDirectory()) { const hit = findMain(p); if (hit) return hit }
+      else if (entry.name === 'MainActivity.java') return p
+    }
+    return null
+  }
+  const mainPath = findMain(javaRoot)
+  const text = mainPath ? readFileSync(mainPath, 'utf8') : ''
+  for (const cls of ['ShelfSortTtsPlugin', 'ShelfSortDriveAuthPlugin']) {
+    if (!text.includes(`registerPlugin(${cls}.class)`)) {
+      fail(`${cls} not registered in MainActivity after install`)
+    }
+  }
+  info('MainActivity: ShelfSortTtsPlugin + ShelfSortDriveAuthPlugin registered')
+}
 info('done. Next: cd android && ./gradlew assembleDebug')
