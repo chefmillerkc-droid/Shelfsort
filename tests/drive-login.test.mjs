@@ -87,7 +87,10 @@ test('authorize timeout: 60s named-stage error, no Credential Manager fallback',
     err.message,
     /AuthorizationClient sign-in timed out after 60 seconds — no account picker\/consent appeared/,
   )
-  assert.match(err.message, /network access or Google Play services may be blocked/)
+  // No baked-in guesses: network test 2026-12-14 proved native network
+  // fine, so the timeout must not claim it may be blocked.
+  assert.doesNotMatch(err.message, /network access|Play services may be blocked/)
+  assert.match(err.message, /stage name is the clue/)
   assert.match(err.message, /webClientId …abcdef/)
   assert.equal(isAuthorizationTimeout(err), true)
   // signInNative falls back only on plugin-absent; a timeout must not.

@@ -288,10 +288,9 @@ export function authorizationTimeoutError(
     `AuthorizationClient sign-in timed out after ${seconds} seconds — ` +
     `${where} (stage: ${stage}) ` +
     `[webClientId ${clientIdSuffix(config)}]. ` +
-    "The app's network access or Google Play services may be blocked " +
-    'for ShelfSort (check per-app data/Wi-Fi restrictions and Play ' +
-    'services), or Play services never called back. Wait a few ' +
-    'seconds, then tap Sign in to retry.',
+    'Wait a few seconds, then tap Sign in to retry. If it keeps ' +
+    'timing out at the same stage, screenshot this message — the ' +
+    'stage name is the clue.',
   )
   err.code = 'AUTHORIZATION_TIMEOUT'
   err.stage = stage
