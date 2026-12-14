@@ -242,21 +242,27 @@ test('DriveAuth resolution uses ActivityResultLauncher, not requestCode routing'
   assert.match(kt, /bridge\.registerForActivityResult\(\s*ActivityResultContracts\.StartIntentSenderForResult\(\)/)
   assert.match(kt, /IntentSenderRequest\.Builder\(pendingIntent\.intentSender\)/)
   assert.doesNotMatch(kt, /REQUEST_AUTHORIZE|handleOnActivityResult|activity\.startIntentSenderForResult/)
-  assert.doesNotMatch(kt, /requestOfflineAccess/)
+  // serverClientId anchor (statusCode=8 fix 2026-12-14): no
+  // setServerClientId exists on AuthorizationRequest.Builder;
+  // requestOfflineAccess(serverClientId) is the anchor call.
+  assert.match(kt, /requestOfflineAccess\(serverClientId\)/)
+  assert.match(kt, /getString\("serverClientId"\)/)
 })
 
 
 test('drive.file-only diagnostic scopes override reaches authorize', async () => {
   let seen = null
+  let seenClient = null
   const result = await signInNativeAuthorizationClient(config, {
     pluginFactory: () => ({
-      authorize: async ({ scopes }) => { seen = scopes; return { accessToken: 'tok-file', grantedScopes: scopes } },
+      authorize: async ({ scopes, serverClientId }) => { seen = scopes; seenClient = serverClientId; return { accessToken: 'tok-file', grantedScopes: scopes } },
     }),
     scopesOverride: DRIVE_FILE_ONLY_SCOPES,
     timeoutMs: 1000,
     fetchImpl: async () => ({ ok: false }),
   })
   assert.deepEqual(seen, ['https://www.googleapis.com/auth/drive.file'])
+  assert.equal(seenClient, config.clientId)
   assert.equal(result.accessToken, 'tok-file')
 })
 

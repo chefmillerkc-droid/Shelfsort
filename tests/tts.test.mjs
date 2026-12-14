@@ -26,6 +26,7 @@ import {
   setTtsSettings,
   speakSentences,
   splitSentences,
+  pageBreaksForSentences,
   voiceDownloadProgress,
 } from '../src/lib/tts.js'
 
@@ -418,4 +419,42 @@ test('download route: native streaming installVoice, no whole-body bridge', () =
   assert.ok(!src.includes("responseType: 'arraybuffer'"))
   assert.ok(!src.includes('plugin.installVoiceTarball'))
   assert.ok(!src.includes('@capacitor/filesystem'))
+})
+
+
+test('pageBreaksForSentences: exact breaks from page/sentence offsets', () => {
+  const sentences = ['One here.', 'Two here.', 'Three here.', 'Four here.']
+  const pages = [
+    { text: 'One here. Two here.' },
+    { text: 'Three here. Four here.' },
+  ]
+  assert.deepEqual(pageBreaksForSentences(pages, sentences), [0, 2])
+})
+
+test('pageBreaksForSentences: spanning sentence keeps starting page', () => {
+  const sentences = ['Short.', 'A very long sentence that crosses the page boundary here.', 'Next.']
+  const pages = [
+    { text: 'Short. A very long sentence that crosses' },
+    { text: 'the page boundary here. Next.' },
+  ]
+  // Sentence 1 starts on page 0; sentence 2 starts on page 1.
+  assert.deepEqual(pageBreaksForSentences(pages, sentences), [0, 2])
+})
+
+test('pageBreaksForSentences: empty/image page is skipped by lookup', () => {
+  const sentences = ['Alpha.', 'Beta.']
+  const pages = [{ text: 'Alpha.' }, { text: '' }, { text: 'Beta.' }]
+  const breaks = pageBreaksForSentences(pages, sentences)
+  assert.deepEqual(breaks, [0, 1, 1])
+  const pageFor = (i) => breaks.reduce((acc, b, idx) => (i >= b ? idx : acc), 0)
+  assert.equal(pageFor(0), 0)
+  assert.equal(pageFor(1), 2)
+})
+
+test('pageBreaksForSentences: degenerate inputs', () => {
+  assert.deepEqual(pageBreaksForSentences([], ['A.']), [0])
+  assert.deepEqual(pageBreaksForSentences([{ text: 'A.' }], []), [0])
+  assert.deepEqual(pageBreaksForSentences(null, null), [0])
+  assert.deepEqual(
+    pageBreaksForSentences([{ text: 'Only page.' }], ['Only page.']), [0])
 })

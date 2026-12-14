@@ -318,7 +318,7 @@ export async function authorizeWithTimeout(plugin, scopes, config, {
       () => reject(authorizationTimeoutError(config, timeoutMs)), timeoutMs)
   })
   try {
-    return await Promise.race([plugin.authorize({ scopes }), deadline])
+    return await Promise.race([plugin.authorize({ scopes, serverClientId: config?.clientId || '' }), deadline])
   } finally {
     clearTimeout(timer)
   }
@@ -400,7 +400,7 @@ export async function signInNativeAuthorizationClient(config, {
     setStage('authorize')
     let result
     try {
-      result = await plugin.authorize({ scopes: scopesOverride?.length ? [...scopesOverride] : driveAuthScopes(config) })
+      result = await plugin.authorize({ scopes: scopesOverride?.length ? [...scopesOverride] : driveAuthScopes(config), serverClientId: config?.clientId || '' })
     } catch (err) {
       // Plugin-absent passes through unwrapped so signInNative can
       // fall back to SocialLogin; real failures name their stage.

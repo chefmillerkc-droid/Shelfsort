@@ -34,7 +34,7 @@ import org.json.JSONArray
  * access token directly — no ID-token reauth pairing involved.
  *
  * JS contract (src/lib/drive.js):
- *   authorize({scopes:[...]}) -> {accessToken, grantedScopes:[...]}
+ *   authorize({scopes:[...], serverClientId}) -> {accessToken, grantedScopes:[...]}
  *        First call: account picker + "ShelfSort wants access to
  *        your Google Drive" consent. Later calls resolve silently
  *        while the grant stands. Rejects "<exception class>
@@ -149,9 +149,20 @@ class ShelfSortDriveAuthPlugin : Plugin() {
             call.reject("authorize: another authorization is already in progress")
             return
         }
-        val request = AuthorizationRequest.builder()
+        // serverClientId = Web OAuth client. AuthorizationRequest
+        // has no setServerClientId (verified in Play services API
+        // reference 2026-12-14); requestOfflineAccess(serverClientId)
+        // is the builder call that anchors the request to the Web
+        // client. Without any anchor, device returned statusCode=8
+        // UNREGISTERED_ON_API_CONSOLE for both scope sets. The
+        // returned serverAuthCode is ignored; accessToken is used.
+        val serverClientId = call.getString("serverClientId")?.trim()
+        val requestBuilder = AuthorizationRequest.builder()
             .setRequestedScopes(scopes)
-            .build()
+        if (!serverClientId.isNullOrBlank()) {
+            requestBuilder.requestOfflineAccess(serverClientId)
+        }
+        val request = requestBuilder.build()
         pendingCall = call
         scheduleWatchdog(call)
         // UI thread: AuthorizationClient may need to present the

@@ -45,7 +45,7 @@ import { paginateChapterDom, nextPageIndex } from '../lib/paginate.js'
 import PageCurl from './PageCurl.jsx'
 import TtsBar from './TtsBar.jsx'
 import AskPanel from './AskPanel.jsx'
-import { splitSentences } from '../lib/tts.js'
+import { splitSentences, pageBreaksForSentences } from '../lib/tts.js'
 import './reader.css'
 
 const THEMES = ['black', 'white', 'sepia']
@@ -352,21 +352,9 @@ export default function Reader({ item, blob, initialPosition, onPosition, onClos
 
   const chapterSentences = useMemo(
     () => (chapter ? splitSentences(chapter.text || '') : []), [chapter])
-  const pageBreaks = useMemo(() => {
-    // Approximate sentence->page mapping by cumulative character share.
-    if (!pages.length || !chapterSentences.length) return [0]
-    const pageChars = pages.map((pg) => (pg.text || pg.html || '').replace(/<[^>]+>/g, '').length)
-    const totalPage = pageChars.reduce((a, b) => a + b, 0) || 1
-    const totalSent = chapterSentences.reduce((a, x) => a + x.length, 0) || 1
-    const breaks = []; let acc = 0; let si = 0
-    for (const pc of pageChars) {
-      breaks.push(si)
-      acc += pc / totalPage * totalSent
-      while (si < chapterSentences.length &&
-        chapterSentences.slice(0, si + 1).reduce((a, x) => a + x.length, 0) <= acc) si++
-    }
-    return breaks
-  }, [pages, chapterSentences])
+  const pageBreaks = useMemo(
+    () => pageBreaksForSentences(pages, chapterSentences),
+    [pages, chapterSentences])
   const highlightHtml = (html) => {
     if (!listen) return html
     const sent = chapterSentences[ttsSentence]

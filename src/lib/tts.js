@@ -174,6 +174,41 @@ export function splitSentences(text) {
 }
 
 /**
+ * Exact sentence->page breaks for TTS auto page-turn.
+ * pages: paginated [{text}] (Reader pages); sentences:
+ * splitSentences(chapter.text). Both streams are the same chapter
+ * text with whitespace collapsed, so cumulative offsets align when
+ * each unit is counted with its single joining space. A sentence
+ * belongs to the page where its START offset falls; breaks[i] is
+ * the first sentence index starting on page i (a sentence spanning
+ * a page boundary keeps the reader on its starting page). Pages
+ * with no starting sentence (image page, or wholly inside one long
+ * sentence) repeat the next sentence index, so the page lookup
+ * (last break <= sentence) skips them. Replaces the char-share
+ * approximation that turned pages early/randomly on device
+ * (Casey 2026-12-14).
+ */
+export function pageBreaksForSentences(pages, sentences) {
+  if (!pages?.length || !sentences?.length) return [0]
+  const starts = []
+  let acc = 0
+  for (const sent of sentences) {
+    starts.push(acc)
+    acc += String(sent || '').length + 1
+  }
+  const breaks = []
+  let pageEnd = 0
+  let si = 0
+  for (const pg of pages) {
+    breaks.push(si)
+    const text = String(pg?.text || '')
+    if (text) pageEnd += text.length + 1
+    while (si < sentences.length && starts[si] < pageEnd) si++
+  }
+  return breaks
+}
+
+/**
  * Split one long sentence into synthesis-sized chunks at clause
  * boundaries. Piper latency grows with input length; chunking keeps
  * first-audio fast and pause responsive. Highlighting stays at the
