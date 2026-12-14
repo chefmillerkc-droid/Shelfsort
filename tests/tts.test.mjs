@@ -474,6 +474,11 @@ test('download route: CapacitorHttp native, fetch web-only, no silent fallback',
   assert.ok(src.includes("from '@capacitor/core'"))
   assert.ok(src.includes("from '@capacitor/filesystem'"))
   assert.ok(!/await import\('@capacitor/.test(src))
+  // Thenable-proxy trap: plugin proxies must never be awaited or
+  // returned from async functions (device hang 2026-12-14).
+  assert.ok(!/await getNativePlugin\(\)/.test(src))
+  assert.ok(!/async function getNativePlugin/.test(src))
+  assert.ok(!/= await plugin\(\)/.test(src)) // await plugin().method() is fine
   assert.ok(src.includes('capacitorHttp.request({'))
   assert.ok(src.includes("responseType: 'arraybuffer'"))
   assert.ok(src.includes('isNative: Boolean(Capacitor?.isNativePlatform?.())'))

@@ -12,6 +12,7 @@ import {
   authorizeWithTimeout,
   isAuthorizationTimeout,
   signInNativeAuthorizationClient,
+  getDriveAuthPlugin,
   USERINFO_TIMEOUT_MS,
 } from '../src/lib/drive.js'
 
@@ -118,7 +119,7 @@ test('authorizeWithTimeout: hangs reject, fast settle passes through', async () 
 })
 
 
-test('whole-flow deadline: plugin-load hang times out naming its stage', async () => {
+test('whole-flow deadline: plugin-create hang times out naming its stage', async () => {
   const stages = []
   await assert.rejects(
     () => signInNativeAuthorizationClient(config, {
@@ -127,10 +128,10 @@ test('whole-flow deadline: plugin-load hang times out naming its stage', async (
       timeoutMs: 20,
     }),
     (err) => isAuthorizationTimeout(err)
-      && err.stage === 'plugin-load'
-      && /sign-in plugin never loaded/.test(err.message),
+      && err.stage === 'plugin-create'
+      && /sign-in plugin was never created/.test(err.message),
   )
-  assert.deepEqual(stages, ['Loading Google sign-in plugin…'])
+  assert.deepEqual(stages, ['Creating Google sign-in plugin…'])
 })
 
 test('whole-flow deadline: authorize hang times out naming its stage', async () => {
@@ -146,7 +147,7 @@ test('whole-flow deadline: authorize hang times out naming its stage', async () 
       && /no account picker\/consent appeared/.test(err.message),
   )
   assert.deepEqual(stages, [
-    'Loading Google sign-in plugin…',
+    'Creating Google sign-in plugin…',
     'Waiting for Google account picker / consent…',
   ])
 })
@@ -193,6 +194,30 @@ test('userinfo success returns profile; plugin-absent still falls through', asyn
       }),
       timeoutMs: 1000,
     }),
+    (err) => isDriveAuthUnavailable(err),
+  )
+})
+
+test('thenable plugin proxy: sync factory result is never awaited', async () => {
+  // registerPlugin proxies answer 'then' with a method wrapper, so
+  // they are thenables: awaiting one (or returning it from an async
+  // function) hangs forever — the device stage=plugin-load hang.
+  // The flow must take the sync factory result as-is.
+  const proxyLike = {
+    then() { throw new Error('proxy.then must never be called by promise adoption') },
+    authorize: async () => ({ accessToken: 'tok-proxy', grantedScopes: [] }),
+  }
+  const result = await signInNativeAuthorizationClient(config, {
+    pluginFactory: () => proxyLike, // sync, like getDriveAuthPlugin
+    timeoutMs: 1000,
+    fetchImpl: async () => ({ ok: false }),
+  })
+  assert.equal(result.accessToken, 'tok-proxy')
+})
+
+test('getDriveAuthPlugin is synchronous (web: throws unavailable, no promise)', () => {
+  assert.throws(
+    () => getDriveAuthPlugin(),
     (err) => isDriveAuthUnavailable(err),
   )
 })

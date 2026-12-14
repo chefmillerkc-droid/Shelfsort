@@ -421,24 +421,27 @@ export function createTtsEngine(adapters) {
 // Native adapter (Capacitor plugin ShelfSortTts) + public API
 // ---------------------------------------------------------------------
 
-let pluginPromise = null
+let pluginRef = null
 
-async function getNativePlugin() {
-  if (!pluginPromise) {
-    pluginPromise = (async () => {
-      if (!Capacitor?.isNativePlatform?.()) throw new TtsUnavailableError()
-      return registerPlugin('ShelfSortTts')
-    })()
-    // Don't cache a rejection forever (e.g. plugin registered later).
-    pluginPromise.catch(() => { pluginPromise = null })
+// SYNCHRONOUS, and callers must not await the result: registerPlugin
+// returns a Proxy that answers 'then' with a method wrapper, so the
+// proxy is a thenable — returning it from an async function (the old
+// pluginPromise IIFE) or awaiting it makes the promise machinery
+// call proxy.then(...) as a native method, which never settles.
+// That hung every native TTS call (voice download connecting/0
+// bytes, Casey 2026-12-14). See getDriveAuthPlugin in drive.js.
+function getNativePlugin() {
+  if (!pluginRef) {
+    if (!Capacitor?.isNativePlatform?.()) throw new TtsUnavailableError()
+    pluginRef = registerPlugin('ShelfSortTts')
   }
-  return pluginPromise
+  return pluginRef
 }
 
 /** True only inside the Android app with the ShelfSortTts plugin present. */
 export async function isNativeTtsAvailable() {
   try {
-    const plugin = await getNativePlugin()
+    const plugin = getNativePlugin()
     const info = await plugin.getInfo()
     return !!info?.available
   } catch {
@@ -448,7 +451,7 @@ export async function isNativeTtsAvailable() {
 
 export async function listInstalledVoices() {
   try {
-    const plugin = await getNativePlugin()
+    const plugin = getNativePlugin()
     const res = await plugin.listInstalled()
     return res?.voices || []
   } catch (err) {
@@ -932,7 +935,7 @@ export async function downloadVoice(voiceId, onProgress) {
   }
   const operation = (async () => {
     await previous?.settled?.catch(() => {})
-    plugin = await getNativePlugin()
+    plugin = getNativePlugin()
     handle = await plugin.addListener('downloadProgress', (e) => {
       if (e.voiceId === voiceId) emit(e)
     })
@@ -1033,12 +1036,12 @@ export async function cancelVoiceDownload(voiceId) {
   // install would trip over. installVoiceTarball also clears any
   // stale flag when it starts, belt and braces.
   if (entry && !entry.extractStarted) return
-  const plugin = await getNativePlugin()
+  const plugin = getNativePlugin()
   return plugin.cancelInstallVoice({ voiceId })
 }
 
 export async function deleteVoice(voiceId) {
-  const plugin = await getNativePlugin()
+  const plugin = getNativePlugin()
   return plugin.deleteVoice({ voiceId })
 }
 
@@ -1047,8 +1050,11 @@ function createNativeEngine() {
   let endResolve = null
   let listenersReady = null
 
-  async function plugin() {
-    pluginRef = pluginRef || (await getNativePlugin())
+  // Sync accessor + separate listener-ready promise: returning the
+  // plugin proxy from an async function would hang (thenable proxy,
+  // see getNativePlugin). Callers: const p = plugin(); await ready()
+  function plugin() {
+    pluginRef = pluginRef || getNativePlugin()
     if (!listenersReady) {
       listenersReady = (async () => {
         await pluginRef.addListener('playbackEnded', () => {
@@ -1060,32 +1066,32 @@ function createNativeEngine() {
         })
       })()
     }
-    await listenersReady
     return pluginRef
   }
+  const ready = () => listenersReady
 
   return createTtsEngine({
     async ensureVoice(voiceId) {
-      const p = await plugin()
+      const p = plugin(); await ready()
       await p.loadVoice({ voiceId })
     },
     async synthesize(text, { voiceId, speed }) {
-      const p = await plugin()
+      const p = plugin(); await ready()
       return p.synthesize({ text, voiceId, speed })
     },
     async play(uri, { pitch }) {
-      const p = await plugin()
+      const p = plugin(); await ready()
       const ended = new Promise((resolve, reject) => {
         endResolve = (err) => (err ? reject(err) : resolve())
       })
       await p.play({ uri, pitch })
       return ended
     },
-    async pause() { await (await plugin()).pausePlayback() },
-    async resume() { await (await plugin()).resumePlayback() },
+    async pause() { await plugin().pausePlayback() },
+    async resume() { await plugin().resumePlayback() },
     async stop() {
       const r = endResolve; endResolve = null; r?.()
-      try { await (await plugin()).stop() } catch { /* already stopped/web */ }
+      try { await plugin().stop() } catch { /* already stopped/web */ }
     },
   })
 }

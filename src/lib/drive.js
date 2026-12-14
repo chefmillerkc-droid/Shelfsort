@@ -268,6 +268,7 @@ export const AUTHORIZATION_TIMEOUT_MS = 60_000
 
 export const AUTHORIZATION_STAGES = {
   'plugin-load': 'Loading Google sign-in plugin…',
+  'plugin-create': 'Creating Google sign-in plugin…',
   authorize: 'Waiting for Google account picker / consent…',
   profile: 'Fetching Google profile…',
 }
@@ -278,8 +279,8 @@ export function authorizationTimeoutError(
   stage = 'authorize',
 ) {
   const seconds = timeoutMs / 1000
-  const where = stage === 'plugin-load'
-    ? 'the sign-in plugin never loaded'
+  const where = stage === 'plugin-load' || stage === 'plugin-create'
+    ? 'the sign-in plugin was never created'
     : stage === 'profile'
       ? 'the Google profile fetch never returned'
       : 'no account picker/consent appeared'
@@ -327,11 +328,30 @@ export function isDriveAuthUnavailable(err) {
   return /not implemented|unavailable|no such plugin|plugin.*not.*(found|registered)/i.test(msg)
 }
 
-async function getDriveAuthPlugin() {
-  if (!Capacitor?.isNativePlatform?.()) {
-    throw new Error('ShelfSortDriveAuth plugin unavailable (not native)')
+// SYNCHRONOUS on purpose — never make this async and never await its
+// result. registerPlugin returns a Proxy whose get trap answers ANY
+// property, including 'then', with a plugin-method wrapper: the proxy
+// is a thenable. An async function returning it (or `await proxy`)
+// makes the promise machinery adopt it and call proxy.then(resolve,
+// reject), which dispatches a native method named "then" that does
+// not exist; the wrapper's rejection is discarded and the outer
+// promise NEVER settles. That was the stage=plugin-load hang on
+// device (Casey 2026-12-14 5:58-6:01am CT, static-import build):
+// isNativePlatform/registerPlugin themselves are plain sync calls
+// (verified in @capacitor/core dist: getPlatformId + Proxy creation,
+// no bridge round-trip) and cannot block.
+export function getDriveAuthPlugin() {
+  try {
+    if (!Capacitor?.isNativePlatform?.()) {
+      throw new Error('ShelfSortDriveAuth plugin unavailable (not native)')
+    }
+    return registerPlugin('ShelfSortDriveAuth')
+  } catch (err) {
+    if (isDriveAuthUnavailable(err)) throw err
+    throw new Error(
+      `ShelfSortDriveAuth plugin unavailable (plugin-create failed: ${err?.message || err})`,
+    )
   }
-  return registerPlugin('ShelfSortDriveAuth')
 }
 
 // Build 11:09 UTC hang (Casey 2026-12-14 5:21-5:23am CT): the 60s
@@ -351,7 +371,7 @@ export async function signInNativeAuthorizationClient(config, {
   userinfoTimeoutMs = USERINFO_TIMEOUT_MS,
   fetchImpl = (...args) => fetch(...args),
 } = {}) {
-  let stage = 'plugin-load'
+  let stage = 'plugin-create'
   const setStage = (next) => {
     stage = next
     try { onStage?.(AUTHORIZATION_STAGES[next]) } catch { /* UI only */ }
@@ -365,8 +385,13 @@ export async function signInNativeAuthorizationClient(config, {
     )
   })
   const flow = (async () => {
-    setStage('plugin-load')
-    const plugin = await pluginFactory()
+    setStage('plugin-create')
+    // pluginFactory is synchronous (see getDriveAuthPlugin): the
+    // returned plugin proxy is a thenable, so it must never be
+    // awaited or returned from an async function. Injected test
+    // factories may return a real Promise — only that is awaited.
+    const created = pluginFactory()
+    const plugin = created instanceof Promise ? await created : created
     setStage('authorize')
     let result
     try {
@@ -416,7 +441,7 @@ export async function signInNativeAuthorizationClient(config, {
 }
 
 async function signInNativeSocialLogin(config, onStage) {
-  try { onStage?.(AUTHORIZATION_STAGES['plugin-load']) } catch { /* UI only */ }
+  try { onStage?.(AUTHORIZATION_STAGES['plugin-create']) } catch { /* UI only */ }
   if (!SocialLogin) {
     throw new DriveError(
       'Native Google OAuth not configured: @capgo/capacitor-social-login ' +

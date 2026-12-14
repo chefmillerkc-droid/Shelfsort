@@ -9,6 +9,7 @@ import {
   formatProbeResult,
   formatProbeReport,
   runNetworkProbes,
+  loadCapacitorHttp,
 } from '../src/lib/networkDiag.js'
 
 test('probe set splits stack x host in order', () => {
@@ -151,4 +152,12 @@ test('runner: fetch rejection surfaces real error class/message', async () => {
   })
   assert.match(lines[1], /FAIL TypeError: Failed to fetch/)
   assert.match(lines[3], /FAIL TypeError: Failed to fetch/)
+})
+
+test('loadCapacitorHttp is synchronous (thenable proxy must not be awaited)', () => {
+  // On web/dev it returns null immediately — crucially not a Promise:
+  // async-returning the CapacitorHttp proxy hung probe 1 forever.
+  const http = loadCapacitorHttp()
+  assert.equal(http instanceof Promise, false)
+  assert.equal(http, null)
 })

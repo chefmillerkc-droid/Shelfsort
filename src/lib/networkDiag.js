@@ -203,7 +203,11 @@ export async function runNetworkProbes({
 
 // Load the real CapacitorHttp on native; null on web/dev (probe 1/3/5
 // then report UnavailableError verbatim instead of pretending).
-export async function loadCapacitorHttp() {
+// Synchronous: CapacitorHttp is a registerPlugin Proxy (thenable —
+// see getDriveAuthPlugin in drive.js). Returning it from an async
+// function made `await loadCapacitorHttp()` hang forever, so probe 1
+// never started. Callers must not await the result either.
+export function loadCapacitorHttp() {
   try {
     return Capacitor?.isNativePlatform?.() ? CapacitorHttp : null
   } catch {

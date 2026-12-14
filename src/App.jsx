@@ -131,6 +131,20 @@ export default function App() {
   const [pinnedIds, setPinnedIds] = useState(new Set())
   const [cacheUsage, setCacheUsage] = useState(null)
   const [busy, setBusy] = useState('')
+  const [busyElapsed, setBusyElapsed] = useState(0)
+  const busySinceRef = useRef(0)
+  // Heartbeat: elapsed seconds in the busy banner prove JS timers are
+  // alive in a screenshot (a frozen count = blocked JS thread; a
+  // climbing count with a stuck stage = native call never returned).
+  useEffect(() => {
+    if (!busy) { setBusyElapsed(0); busySinceRef.current = 0; return undefined }
+    if (!busySinceRef.current) busySinceRef.current = Date.now()
+    const tick = () => setBusyElapsed(
+      Math.floor((Date.now() - busySinceRef.current) / 1000))
+    tick()
+    const id = setInterval(tick, 1000)
+    return () => clearInterval(id)
+  }, [busy])
   const [confirmDelete, setConfirmDelete] = useState(null)
   const [netTest, setNetTest] = useState(null) // {running, lines[], report}
   const netTestRef = useRef(false)
@@ -188,7 +202,7 @@ export default function App() {
     const startedAt = Date.now()
     setNetTest({ running: true, lines: [], report: '' })
     try {
-      const capacitorHttp = await loadCapacitorHttp()
+      const capacitorHttp = loadCapacitorHttp() // sync: proxy is thenable, never await
       const lines = await runNetworkProbes({
         capacitorHttp,
         onLine: (line) => setNetTest((prev) => ({
@@ -443,7 +457,7 @@ export default function App() {
         <div className="banner">Demo catalog from your Drive structure ({readable.length} books, comics &amp; audiobooks).
           {' '}<button onClick={signIn} disabled={Boolean(busy)}>Sign in with Google</button> to download and read.</div>
       )}
-      {busy ? <div className="banner">{busy}</div> : null}
+      {busy ? <div className="banner">{busy} ({busyElapsed}s)</div> : null}
       {notice ? <div className="banner">{notice} <button onClick={() => setNotice('')}>OK</button></div> : null}
       {err ? <div className="banner err">{err}</div> : null}
       {mode === 'loading' ? <div className="spinner" /> : null}
