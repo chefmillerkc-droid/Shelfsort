@@ -144,6 +144,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  box-sizing: border-box;
   padding: 10px 6px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 10px;
@@ -156,13 +157,19 @@
   cursor: pointer;
   color: inherit;
   font: inherit;
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   text-align: left;
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 2px 0;
+}
+.ss-tts-voice-name,
+.ss-tts-voice-sub,
+.ss-tts-voice-blurb {
+  overflow-wrap: normal;
+  word-break: normal;
 }
 .ss-tts-voice-actions {
   flex: none;
@@ -187,9 +194,16 @@
   border-color: rgba(242, 139, 130, 0.5);
   color: #f28b82;
 }
+/* Progress lives under the voice name/blurb (full text-column
+   width), never beside Cancel: the long CapacitorHttp label
+   ("Downloading… (progress shows when complete)") crushed the
+   text column to one word per line on device (2026-12-14). */
 .ss-tts-progress {
+  display: block;
   font-size: 13px;
+  line-height: 1.4;
   color: #8ab4f8;
-  min-width: 44px;
-  text-align: center;
+  margin-top: 2px;
+  overflow-wrap: normal;
+  word-break: normal;
 }

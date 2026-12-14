@@ -11,6 +11,8 @@ import {
   authorizationTimeoutError,
   authorizeWithTimeout,
   isAuthorizationTimeout,
+  signInNativeAuthorizationClient,
+  USERINFO_TIMEOUT_MS,
 } from '../src/lib/drive.js'
 
 const config = {
@@ -113,4 +115,84 @@ test('authorizeWithTimeout: hangs reject, fast settle passes through', async () 
   await assert.rejects(raced, (err) => isAuthorizationTimeout(err))
   release({ accessToken: 'late-token' })
   await new Promise((r) => setTimeout(r, 30))
+})
+
+
+test('whole-flow deadline: plugin-load hang times out naming its stage', async () => {
+  const stages = []
+  await assert.rejects(
+    () => signInNativeAuthorizationClient(config, {
+      pluginFactory: () => new Promise(() => {}),
+      onStage: (label) => stages.push(label),
+      timeoutMs: 20,
+    }),
+    (err) => isAuthorizationTimeout(err)
+      && err.stage === 'plugin-load'
+      && /sign-in plugin never loaded/.test(err.message),
+  )
+  assert.deepEqual(stages, ['Loading Google sign-in plugin…'])
+})
+
+test('whole-flow deadline: authorize hang times out naming its stage', async () => {
+  const stages = []
+  await assert.rejects(
+    () => signInNativeAuthorizationClient(config, {
+      pluginFactory: async () => ({ authorize: () => new Promise(() => {}) }),
+      onStage: (label) => stages.push(label),
+      timeoutMs: 20,
+    }),
+    (err) => isAuthorizationTimeout(err)
+      && err.stage === 'authorize'
+      && /no account picker\/consent appeared/.test(err.message),
+  )
+  assert.deepEqual(stages, [
+    'Loading Google sign-in plugin…',
+    'Waiting for Google account picker / consent…',
+  ])
+})
+
+test('userinfo hang aborts at its budget and never blocks the token', async () => {
+  assert.equal(USERINFO_TIMEOUT_MS, 10_000)
+  const stages = []
+  const started = Date.now()
+  const result = await signInNativeAuthorizationClient(config, {
+    pluginFactory: async () => ({
+      authorize: async () => ({ accessToken: 'tok-1', grantedScopes: ['drive.readonly'] }),
+    }),
+    onStage: (label) => stages.push(label),
+    timeoutMs: 1000,
+    userinfoTimeoutMs: 20,
+    // Fetch that only settles when its AbortSignal fires.
+    fetchImpl: (url, opts) => new Promise((_, reject) => {
+      opts.signal.addEventListener('abort', () => {
+        const err = new Error('aborted'); err.name = 'AbortError'; reject(err)
+      })
+    }),
+  })
+  assert.equal(result.accessToken, 'tok-1')
+  assert.equal(result.profile, null)
+  assert.ok(Date.now() - started < 500, 'profile abort must return promptly')
+  assert.equal(stages.at(-1), 'Fetching Google profile…')
+})
+
+test('userinfo success returns profile; plugin-absent still falls through', async () => {
+  const result = await signInNativeAuthorizationClient(config, {
+    pluginFactory: async () => ({
+      authorize: async () => ({ accessToken: 'tok-2', grantedScopes: [] }),
+    }),
+    timeoutMs: 1000,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ email: 'a@b.c' }) }),
+  })
+  assert.equal(result.profile.email, 'a@b.c')
+  await assert.rejects(
+    () => signInNativeAuthorizationClient(config, {
+      pluginFactory: async () => ({
+        authorize: async () => {
+          throw new Error('"ShelfSortDriveAuth" plugin is not implemented on android')
+        },
+      }),
+      timeoutMs: 1000,
+    }),
+    (err) => isDriveAuthUnavailable(err),
+  )
 })

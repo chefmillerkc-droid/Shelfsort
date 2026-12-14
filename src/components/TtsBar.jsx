@@ -312,11 +312,13 @@ export default function TtsBar({
                         {isInstalled ? ' · downloaded' : ''}
                       </span>
                       <span className="ss-tts-voice-blurb">{v.blurb}</span>
+                      {progress !== undefined && (
+                        <span className="ss-tts-progress">{formatDownloadProgress(progress)}</span>
+                      )}
                     </button>
                     <span className="ss-tts-voice-actions">
                       {progress !== undefined ? (
                         <>
-                          <span className="ss-tts-progress">{formatDownloadProgress(progress)}</span>
                           <button
                             type="button" className="ss-tts-chip ss-danger"
                             onClick={() => handleCancelDownload(v.id)}

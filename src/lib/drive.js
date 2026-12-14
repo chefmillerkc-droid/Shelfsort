@@ -123,7 +123,7 @@ function loadGis() {
 // (see signInNative). Resolves { accessToken, scope }. Throws
 // DriveError with a plain explanation when unconfigured — the UI
 // shows demo mode instead.
-export async function signIn({ positionsSync = false, config = driveConfig } = {}) {
+export async function signIn({ positionsSync = false, config = driveConfig, onStage } = {}) {
   if (isNativePlatform()) {
     if (!isNativeAuthConfigured(config)) {
       throw new DriveError(
@@ -132,7 +132,7 @@ export async function signIn({ positionsSync = false, config = driveConfig } = {
         'com.shelfsort.app + signing SHA-1) — exact steps in GOOGLE_SETUP.md.',
       )
     }
-    return signInNative(config)
+    return signInNative(config, onStage)
   }
   if (!isDriveConfigured(config)) {
     throw new DriveError(
@@ -259,11 +259,26 @@ export function authorizationStageError(err, config) {
 // possibilities instead of asserting one.
 export const AUTHORIZATION_TIMEOUT_MS = 60_000
 
-export function authorizationTimeoutError(config, timeoutMs = AUTHORIZATION_TIMEOUT_MS) {
+export const AUTHORIZATION_STAGES = {
+  'plugin-load': 'Loading Google sign-in plugin…',
+  authorize: 'Waiting for Google account picker / consent…',
+  profile: 'Fetching Google profile…',
+}
+
+export function authorizationTimeoutError(
+  config,
+  timeoutMs = AUTHORIZATION_TIMEOUT_MS,
+  stage = 'authorize',
+) {
   const seconds = timeoutMs / 1000
+  const where = stage === 'plugin-load'
+    ? 'the sign-in plugin never loaded'
+    : stage === 'profile'
+      ? 'the Google profile fetch never returned'
+      : 'no account picker/consent appeared'
   const err = new DriveError(
     `AuthorizationClient sign-in timed out after ${seconds} seconds — ` +
-    'no account picker/consent appeared ' +
+    `${where} (stage: ${stage}) ` +
     `[webClientId ${clientIdSuffix(config)}]. ` +
     "The app's network access or Google Play services may be blocked " +
     'for ShelfSort (check per-app data/Wi-Fi restrictions and Play ' +
@@ -271,6 +286,7 @@ export function authorizationTimeoutError(config, timeoutMs = AUTHORIZATION_TIME
     'seconds, then tap Sign in to retry.',
   )
   err.code = 'AUTHORIZATION_TIMEOUT'
+  err.stage = stage
   return err
 }
 
@@ -312,40 +328,89 @@ async function getDriveAuthPlugin() {
   return core.registerPlugin('ShelfSortDriveAuth')
 }
 
-async function signInNativeAuthorizationClient(config, pluginFactory = getDriveAuthPlugin) {
-  const plugin = await pluginFactory()
-  let result
-  try {
-    result = await authorizeWithTimeout(plugin, driveAuthScopes(config), config)
-  } catch (err) {
-    // Timeout and plugin-absent pass through unwrapped: timeout is
-    // already a named-stage error and must not fall back to
-    // Credential Manager (signInNative checks isDriveAuthUnavailable,
-    // which a timeout deliberately does not match).
-    if (isDriveAuthUnavailable(err) || isAuthorizationTimeout(err)) throw err
-    throw authorizationStageError(err, config)
+// Build 11:09 UTC hang (Casey 2026-12-14 5:21-5:23am CT): the 60s
+// race covered ONLY plugin.authorize(). The dynamic plugin load
+// before it and the userinfo fetch after it had no deadline at all,
+// so either hang left "Signing in to Google…" forever with the timer
+// never started or already cleared. The deadline now wraps the
+// WHOLE flow (plugin load + authorize + profile), onStage names the
+// current stage for the busy banner, and the profile fetch aborts
+// at 10s (best-effort; a stored token is never held hostage to it).
+export const USERINFO_TIMEOUT_MS = 10_000
+
+export async function signInNativeAuthorizationClient(config, {
+  pluginFactory = getDriveAuthPlugin,
+  onStage,
+  timeoutMs = AUTHORIZATION_TIMEOUT_MS,
+  userinfoTimeoutMs = USERINFO_TIMEOUT_MS,
+  fetchImpl = (...args) => fetch(...args),
+} = {}) {
+  let stage = 'plugin-load'
+  const setStage = (next) => {
+    stage = next
+    try { onStage?.(AUTHORIZATION_STAGES[next]) } catch { /* UI only */ }
   }
-  const accessToken = result?.accessToken
-  if (!accessToken) {
-    throw authorizationStageError(new Error('returned no access token'), config)
-  }
-  const granted = Array.isArray(result.grantedScopes) && result.grantedScopes.length
-    ? result.grantedScopes.join(' ')
-    : config.positionsScopes.join(' ')
-  setAccessToken(accessToken, { expiresInSec: 3600, scope: granted })
-  // Identity for UI display; Drive scopes don't include userinfo, so
-  // this is best-effort and never blocks a working token.
-  let profile = null
+  const deadlineAt = Date.now() + timeoutMs
+  let timer = null
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(authorizationTimeoutError(config, timeoutMs, stage)),
+      timeoutMs,
+    )
+  })
+  const flow = (async () => {
+    setStage('plugin-load')
+    const plugin = await pluginFactory()
+    setStage('authorize')
+    let result
+    try {
+      result = await plugin.authorize({ scopes: driveAuthScopes(config) })
+    } catch (err) {
+      // Plugin-absent passes through unwrapped so signInNative can
+      // fall back to SocialLogin; real failures name their stage.
+      if (isDriveAuthUnavailable(err)) throw err
+      throw authorizationStageError(err, config)
+    }
+    const accessToken = result?.accessToken
+    if (!accessToken) {
+      throw authorizationStageError(new Error('returned no access token'), config)
+    }
+    const granted = Array.isArray(result.grantedScopes) && result.grantedScopes.length
+      ? result.grantedScopes.join(' ')
+      : config.positionsScopes.join(' ')
+    setAccessToken(accessToken, { expiresInSec: 3600, scope: granted })
+    // Identity for UI display; Drive scopes don't include userinfo,
+    // so this is best-effort and never blocks a working token. It is
+    // still deadline-bound: abort at 10s or whatever is left of the
+    // overall deadline, whichever is sooner, then return token-only.
+    setStage('profile')
+    let profile = null
+    const profileBudgetMs = Math.min(
+      userinfoTimeoutMs, Math.max(0, deadlineAt - Date.now()))
+    if (profileBudgetMs > 0) {
+      const controller = new AbortController()
+      const abortTimer = setTimeout(() => controller.abort(), profileBudgetMs)
+      try {
+        const res = await fetchImpl('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: controller.signal,
+        })
+        if (res.ok) profile = await res.json()
+      } catch { /* token already stored; profile is cosmetic */ } finally {
+        clearTimeout(abortTimer)
+      }
+    }
+    return { accessToken, scope: token.scope, profile }
+  })()
   try {
-    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    })
-    if (res.ok) profile = await res.json()
-  } catch { /* token already stored; profile is cosmetic */ }
-  return { accessToken, scope: token.scope, profile }
+    return await Promise.race([flow, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
-async function signInNativeSocialLogin(config) {
+async function signInNativeSocialLogin(config, onStage) {
+  try { onStage?.(AUTHORIZATION_STAGES['plugin-load']) } catch { /* UI only */ }
   let SocialLogin
   try {
     ;({ SocialLogin } = await import('@capgo/capacitor-social-login'))
@@ -370,6 +435,7 @@ async function signInNativeSocialLogin(config) {
     nativeInitializedFor = config.clientId
   }
   // Step 1: account sign-in only, no custom scopes.
+  try { onStage?.('Step 1: waiting for Google account picker…') } catch { /* UI only */ }
   try {
     await SocialLogin.login({
       provider: 'google',
@@ -379,6 +445,7 @@ async function signInNativeSocialLogin(config) {
     throw nativeStageError(1, err, config)
   }
   // Step 2: Drive authorization for the access token.
+  try { onStage?.('Step 2: waiting for Drive consent…') } catch { /* UI only */ }
   let result
   try {
     ;({ result } = await SocialLogin.login({
@@ -410,14 +477,27 @@ async function signInNativeSocialLogin(config) {
   return { accessToken, scope: token.scope }
 }
 
-async function signInNative(config) {
+// One native sign-in at a time: re-taps (buttons were not disabled
+// in build 11:09 UTC) must not restart the deadline clock or stack
+// authorize calls. Concurrent callers share the in-flight promise.
+let nativeSignInInFlight = null
+
+async function signInNative(config, onStage) {
+  if (nativeSignInInFlight) return nativeSignInInFlight
+  nativeSignInInFlight = (async () => {
+    try {
+      return await signInNativeAuthorizationClient(config, { onStage })
+    } catch (err) {
+      if (!isDriveAuthUnavailable(err)) throw err
+      // Plugin absent from this build: fall back to the SocialLogin
+      // two-step (labels its own Step 1/Step 2 failures).
+      return signInNativeSocialLogin(config, onStage)
+    }
+  })()
   try {
-    return await signInNativeAuthorizationClient(config)
-  } catch (err) {
-    if (!isDriveAuthUnavailable(err)) throw err
-    // Plugin absent from this build: fall back to the SocialLogin
-    // two-step (labels its own Step 1/Step 2 failures).
-    return signInNativeSocialLogin(config)
+    return await nativeSignInInFlight
+  } finally {
+    nativeSignInInFlight = null
   }
 }
 

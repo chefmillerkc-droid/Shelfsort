@@ -130,6 +130,7 @@ export default function App() {
   const [busy, setBusy] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(null)
   const fileRef = useRef(null)
+  const signInRef = useRef(false)
 
   const refreshCache = async () => {
     try {
@@ -160,15 +161,17 @@ export default function App() {
   }
 
   const signIn = async () => {
+    if (signInRef.current) return // re-taps must not restart the deadline
+    signInRef.current = true
     setBusy('Signing in to Google…'); setErr('')
     try {
-      await drive.signIn()
+      await drive.signIn({ onStage: (label) => setBusy(label) })
       setBusy('Indexing your Drive library…')
-      const raw = await drive.indexDrive({ onProgress: (n) => setBusy(`Indexing your Drive library… ${n} files`) })
+      const raw = await drive.indexDrive({ onProgress: ({ filesFound }) => setBusy(`Indexing your Drive library… ${filesFound} files`) })
       setCatalogItems(buildCatalog(raw))
       setMode('drive'); setFolder(null)
       try { const p = await drive.readPositions(); if (p?.positions) setPositions((prev) => drive.mergePositions(p.positions, prev)) } catch { /* local only */ }
-    } catch (e) { setErr(String(e.message || e)) } finally { setBusy('') }
+    } catch (e) { setErr(String(e.message || e)) } finally { signInRef.current = false; setBusy('') }
   }
 
   const readable = useMemo(() => items.filter((i) => ['epub', 'pdf', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a'].includes(i.format)), [items])
@@ -405,7 +408,7 @@ export default function App() {
 
       {mode === 'demo' && (
         <div className="banner">Demo catalog from your Drive structure ({readable.length} books, comics &amp; audiobooks).
-          {' '}<button onClick={signIn}>Sign in with Google</button> to download and read.</div>
+          {' '}<button onClick={signIn} disabled={Boolean(busy)}>Sign in with Google</button> to download and read.</div>
       )}
       {busy ? <div className="banner">{busy}</div> : null}
       {notice ? <div className="banner">{notice} <button onClick={() => setNotice('')}>OK</button></div> : null}
@@ -475,7 +478,7 @@ export default function App() {
           <h2>Settings</h2>
           <div className="setrow"><div><div>Google Drive</div>
             <div className="d">{mode === 'drive' ? 'Signed in — library mirrors your Drive folders.' : 'Not signed in. Browsing the demo catalog.'}</div></div>
-            {mode !== 'drive' && <button className="btn" onClick={signIn}>Sign in</button>}
+            {mode !== 'drive' && <button className="btn" onClick={signIn} disabled={Boolean(busy)}>Sign in</button>}
           </div>
           <div className="setrow"><div style={{ flex: 1 }}><div>Storage</div>
             <div className="d">{cacheUsage ? `${fmtSize(cacheUsage.bytes)} used · ${cachedIds.size} downloaded · ${pinnedIds.size} pinned` : 'Storage status unavailable.'}</div>
