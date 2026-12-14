@@ -347,9 +347,129 @@ export function findReadAlongFor(item, items) {
   return items.find((i) => i.id === partnerId) || null
 }
 
-// Convenience: normalize + covers + read-along in one pass.
+// --- Audiobook grouping ---------------------------------------------
+// One entry per book. MP3 parts/originals must not flood the library
+// (Beyond Order x20, Mistborn parts, Wayward Children parts, Alan
+// Watts lectures, duplicate Ninth House MP3+M4B — device screenshots
+// 2026-12-14). Rules, Drive catalog only (Local shelf never passes
+// through here):
+//  1. Same title in same folder chain: m4b/m4a beats mp3; duplicate
+//     m4bs keep the largest.
+//  2. MP3s in a folder with exactly one m4b are that book's originals
+//     -> hidden. MP3s under an "MP3 Originals" folder whose ancestor
+//     chain holds a matching m4b -> hidden.
+//  3. MP3-only part sets (part-like names / shared prefix / chapter-
+//     like titles, >=2 in one folder) collapse to one representative
+//     entry carrying `parts` (natural order) + summed size. The
+//     player is single-file, so opening plays the first part;
+//     sequential part playback is not wired yet.
+//  Distinct full-title MP3s sharing a series folder (October Daye
+//  books) are separate books and stay separate.
+
+const AUDIO_FORMATS = new Set(['m4b', 'mp3'])
+const dirKey = (i) => [i.shelf, ...(i.seriesPath || [])].join('/')
+const isOriginalsDir = (i) => (i.seriesPath || []).some((s) => /mp3 originals/i.test(s))
+
+function partLike(item) {
+  const base = item.name.replace(/\.[^.]+$/, '')
+  return (
+    /^\d+$/.test(base.trim()) || // "1", "12"
+    /^part\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d+)$/i.test(base.trim()) ||
+    /^[A-Z]{3,}\d{2,}[A-Z]?$/i.test(base.trim()) || // MISTBORN0101P
+    /\b(part|pt|disc|cd|chapter|ch)\s*0*\d+\b/i.test(base) ||
+    /\s0*\d{1,3}$/.test(base.trim()) // "Lost in the Moment and Found 001"
+  )
+}
+function chapterLike(item) {
+  return partLike(item) ||
+    /^(introduction|prologue|epilogue|interlude|preface|credits?)$/i.test(item.title.trim())
+}
+function sharedPrefix(items) {
+  const prefixes = items.map((i) =>
+    normalizeTitle(i.name.replace(/\.[^.]+$/, '').replace(/[\s._-]*(part|pt|disc|cd)?[\s._-]*0*\d+$/i, '')))
+  const counts = new Map()
+  for (const p of prefixes) if (p) counts.set(p, (counts.get(p) || 0) + 1)
+  return [...counts.values()].some((n) => n >= 2 && n >= items.length / 2)
+}
+
+export function groupAudiobooks(items) {
+  const audio = items.filter((i) => AUDIO_FORMATS.has(i.format) && i.shelf === 'Audiobooks' && i.source !== 'local')
+  if (!audio.length) return items
+  const hide = new Set()
+  const m4bs = audio.filter((i) => i.format === 'm4b')
+  const mp3s = audio.filter((i) => i.format === 'mp3')
+
+  // Rule 1a: duplicate m4b same title + folder -> keep largest.
+  const m4bByKey = new Map()
+  for (const m of m4bs) {
+    const key = `${dirKey(m)}|${matchKey(m.title)}`
+    const prev = m4bByKey.get(key)
+    if (!prev) m4bByKey.set(key, m)
+    else if ((m.size || 0) > (prev.size || 0)) { hide.add(prev.id); m4bByKey.set(key, m) }
+    else hide.add(m.id)
+  }
+  const liveM4bs = m4bs.filter((m) => !hide.has(m.id))
+
+  // Rule 1b/2: hide mp3 originals where an m4b covers the book.
+  const m4bDirs = new Map() // dirKey -> [m4b]
+  for (const m of liveM4bs) m4bDirs.set(dirKey(m), [...(m4bDirs.get(dirKey(m)) || []), m])
+  for (const p of mp3s) {
+    const sameDir = m4bDirs.get(dirKey(p)) || []
+    if (sameDir.some((m) => matchKey(m.title) === matchKey(p.title) ||
+        authorStrippedKey(m.title) === authorStrippedKey(p.title))) { hide.add(p.id); continue }
+    if (sameDir.length === 1 && mp3s.filter((x) => dirKey(x) === dirKey(p)).length >= 2) {
+      hide.add(p.id); continue // parts/originals of the folder's one book
+    }
+    if (isOriginalsDir(p)) {
+      // Ancestor chain: any m4b in a parent folder, or whose title
+      // matches a folder segment above MP3 Originals.
+      const segments = (p.seriesPath || []).map((s) => authorStrippedKey(cleanTitle(s)))
+      const covered = liveM4bs.some((m) => {
+        const mDir = dirKey(m)
+        const pDir = dirKey(p)
+        return pDir.startsWith(`${mDir}/`) &&
+          (segments.includes(authorStrippedKey(m.title)) || m4bDirs.get(mDir)?.length === 1)
+      })
+      if (covered) hide.add(p.id)
+    }
+  }
+
+  // Rule 3: collapse mp3-only part sets per folder.
+  const remainingMp3 = mp3s.filter((p) => !hide.has(p.id))
+  const byDir = new Map()
+  for (const p of remainingMp3) byDir.set(dirKey(p), [...(byDir.get(dirKey(p)) || []), p])
+  const representatives = new Map() // repId -> grouped item
+  for (const list of byDir.values()) {
+    if (list.length < 2) continue
+    const partish = list.filter(partLike).length
+    const chapterish = list.filter(chapterLike).length
+    const isPartSet = partish >= Math.ceil(list.length / 2) ||
+      chapterish === list.length || sharedPrefix(list) || isOriginalsDir(list[0])
+    if (!isPartSet) continue
+    const parts = sortItems(list)
+    const folder = list[0].seriesPath?.[list[0].seriesPath.length - 1]
+    const folderTitle = folder && !/mp3 originals/i.test(folder)
+      ? cleanTitle(folder)
+      : cleanTitle(list[0].seriesPath?.[list[0].seriesPath.length - 2] || parts[0].title)
+    const rep = {
+      ...parts[0],
+      title: folderTitle || parts[0].title,
+      size: parts.reduce((n, p) => n + (p.size || 0), 0),
+      partCount: parts.length,
+      parts: parts.map((p) => ({ id: p.id, name: p.name, path: p.path, size: p.size })),
+    }
+    representatives.set(rep.id, rep)
+    for (const p of parts.slice(1)) hide.add(p.id)
+  }
+
+  return items
+    .filter((i) => !hide.has(i.id))
+    .map((i) => representatives.get(i.id) || i)
+}
+
+// Convenience: normalize + group audiobooks + covers + read-along.
 export function buildCatalog(rawItems) {
-  return attachReadAlong(attachCovers(normalizeItems(rawItems)))
+  return attachReadAlong(attachCovers(groupAudiobooks(normalizeItems(rawItems))))
 }
 
 // Demo mode: real Drive metadata (1394 items) bundled at

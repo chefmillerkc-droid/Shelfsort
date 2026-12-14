@@ -17,6 +17,7 @@ import {
   findReadAlongPairs,
   attachReadAlong,
   buildCatalog,
+  groupAudiobooks,
 } from '../src/lib/catalogDrive.js'
 
 const raw = (id, path, size = 100, mimeType = '') => ({
@@ -106,8 +107,8 @@ test('buildShelfTree mirrors Drive folders with counts', () => {
   assert.equal(books.children[0].path, 'Books/Alex Stern')
   assert.deepEqual(books.children[0].items.map((i) => i.id), ['e1', 'e2'])
   const audio = tree.find((s) => s.name === 'Audiobooks')
-  assert.equal(audio.count, 2)
-  assert.equal(audio.children[0].children[0].name, 'MP3 Originals')
+  assert.equal(audio.count, 1) // MP3 Originals chapter hidden behind the m4b
+  assert.equal(audio.children[0].items[0].id, 'a1')
 })
 
 test('searchItems: token-AND, covers excluded, empty query empty', () => {
@@ -135,7 +136,7 @@ test('read-along pairing: epub<->m4b only, never mp3 tracks', () => {
     [{ epubId: 'e1', audioId: 'a1', title: 'Ninth House - Leigh Bardugo' }])
   assert.equal(items.find((i) => i.id === 'e1').readAlongId, 'a1')
   assert.equal(items.find((i) => i.id === 'a1').readAlongId, 'e1')
-  assert.equal(items.find((i) => i.id === 'a2').readAlongId, null)
+  assert.equal(items.find((i) => i.id === 'a2'), undefined) // grouped away
 })
 
 test('read-along fallback: author order / leading The / series suffix', () => {
@@ -221,4 +222,59 @@ test('demo catalog: real covers and read-along pairs found', (t) => { if (!hasRe
   assert.ok(ninth.some((i) => i.format === 'epub'))
   assert.ok(ninth.some((i) => i.format === 'm4b'))
   assert.ok(ninth.every((i) => i.format !== 'cover'))
+})
+
+test('audiobook grouping: m4b hides mp3 originals/parts (screenshots 2026-12-14)', () => {
+  const items = buildCatalog([
+    // Beyond Order: m4b + 20 same-title mp3 parts, one folder.
+    raw('bo-m4b', 'Audiobooks/Beyond Order/Beyond Order - Jordan B. Peterson.m4b', 400),
+    ...Array.from({ length: 20 }, (_, i) =>
+      raw(`bo-${i}`, `Audiobooks/Beyond Order/Beyond Order - Jordan B. Peterson ${String(i + 1).padStart(2, '0')}.mp3`, 20)),
+    // Alan Watts: one m4b + lecture mp3s, distinct titles, same folder.
+    raw('aw-m4b', 'Audiobooks/Alan Watts Lectures/Alan Watts Lectures.m4b', 400),
+    raw('aw-1', 'Audiobooks/Alan Watts Lectures/Introduction.mp3', 10),
+    raw('aw-2', 'Audiobooks/Alan Watts Lectures/A Wiggly World.mp3', 10),
+    raw('aw-3', 'Audiobooks/Alan Watts Lectures/Whose Game Is It.mp3', 10),
+    // Mistborn: m4b + GraphicAudio parts in book folder.
+    raw('mb-m4b', 'Audiobooks/Mistborn/01 - The Final Empire/01 - The Final Empire - Brandon Sanderson.m4b', 500),
+    raw('mb-1', 'Audiobooks/Mistborn/01 - The Final Empire/MISTBORN0101P.mp3', 50),
+    raw('mb-2', 'Audiobooks/Mistborn/01 - The Final Empire/MISTBORN0102P.mp3', 50),
+    // Duplicate Ninth House MP3 + M4B same title/folder.
+    raw('nh-mp3', 'Audiobooks/Alex Stern/01 - Ninth House - Leigh Bardugo.mp3', 390),
+    raw('nh-m4b', 'Audiobooks/Alex Stern/01 - Ninth House - Leigh Bardugo.m4b', 390),
+    raw('hb-m4b', 'Audiobooks/Alex Stern/02 - Hell Bent - Leigh Bardugo.m4b', 300),
+    // Wayward Children: m4b in series folder, parts under MP3 Originals/book.
+    raw('wc-m4b', 'Audiobooks/Wayward Children/08 - Lost in the Moment and Found - Seanan McGuire.m4b', 150),
+    raw('wc-1', 'Audiobooks/Wayward Children/MP3 Originals/08 - Lost in the Moment and Found/Lost in the Moment and Found 001.mp3', 9),
+    raw('wc-2', 'Audiobooks/Wayward Children/MP3 Originals/08 - Lost in the Moment and Found/Lost in the Moment and Found 002.mp3', 9),
+  ])
+  const audio = items.filter((i) => i.shelf === 'Audiobooks')
+  assert.deepEqual(audio.map((i) => i.id).sort(),
+    ['aw-m4b', 'bo-m4b', 'hb-m4b', 'mb-m4b', 'nh-m4b', 'wc-m4b'])
+})
+
+test('audiobook grouping: mp3-only part set collapses to representative with parts', () => {
+  const items = buildCatalog([
+    raw('p2', 'Audiobooks/Wayward Children/02 - Down Among the Sticks and Bones/2.mp3', 10),
+    raw('p1', 'Audiobooks/Wayward Children/02 - Down Among the Sticks and Bones/1.mp3', 10),
+    raw('p3', 'Audiobooks/Wayward Children/02 - Down Among the Sticks and Bones/Part two.mp3', 10),
+    raw('p10', 'Audiobooks/Wayward Children/02 - Down Among the Sticks and Bones/12.mp3', 10),
+  ])
+  assert.equal(items.length, 1)
+  assert.equal(items[0].title, 'Down Among the Sticks and Bones')
+  assert.equal(items[0].partCount, 4)
+  assert.equal(items[0].size, 40)
+  assert.deepEqual(items[0].parts.map((p) => p.name), ['1.mp3', '2.mp3', '12.mp3', 'Part two.mp3'])
+})
+
+test('audiobook grouping: distinct mp3 books in series folder stay separate; local untouched', () => {
+  const items = buildCatalog([
+    raw('od1', 'Audiobooks/October Daye/01 - Rosemary and Rue - Seanan McGuire.mp3', 100),
+    raw('od2', 'Audiobooks/October Daye/02 - A Local Habitat - Seanan McGuire.mp3', 100),
+    raw('od3', 'Audiobooks/October Daye/03 - An Artificial Night - Seanan McGuire.mp3', 100),
+  ])
+  assert.equal(items.length, 3)
+  const local = [{ id: 'local:a:1', name: 'a.mp3', title: 'a', shelf: 'Local', seriesPath: [], format: 'mp3', source: 'local', size: 1 },
+    { id: 'local:b:1', name: 'b.mp3', title: 'b', shelf: 'Local', seriesPath: [], format: 'mp3', source: 'local', size: 1 }]
+  assert.equal(groupAudiobooks(local).length, 2)
 })
