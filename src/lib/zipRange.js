@@ -15,7 +15,7 @@
 //      entries are returned as a Blob slice (zero copy), deflated
 //      entries stream through DecompressionStream('deflate-raw').
 //
-// Source is any Blob-like { size, slice(start,end) -> Blob } so a
+// Source is any Blob-like { size, slice(start,end) -> Blob|Promise<Blob> } so a
 // disk-backed fetch Blob works and tests can fake a >2GB file.
 
 const SIG_LOCAL = 0x04034b50
@@ -36,7 +36,7 @@ async function readRange(source, start, end) {
   const s = Math.max(0, start)
   const e = Math.min(source.size, end)
   if (e <= s) return new Uint8Array(0)
-  return new Uint8Array(await source.slice(s, e).arrayBuffer())
+  return new Uint8Array(await (await source.slice(s, e)).arrayBuffer())
 }
 
 function u64(view, off, what) {
@@ -186,7 +186,7 @@ export async function openZipRange(rawSource) {
       hv.getUint16(26, true) + hv.getUint16(28, true)
     const dataEnd = dataStart + entry.compressedSize
     if (dataEnd > source.size) throw new Error(`Page entry "${entry.name}" runs past end of file (archive may be truncated)`)
-    const data = source.slice(dataStart, dataEnd)
+    const data = await source.slice(dataStart, dataEnd) // Blob or Promise<Blob> (Drive range source)
     if (entry.method === 0) {
       // Stored: hand back the slice itself — no copy, any size.
       return type && data.type !== type ? new Blob([data], { type }) : data

@@ -7,13 +7,14 @@ import ComicReader from './components/ComicReader.jsx'
 import PdfReader from './components/PdfReader.jsx'
 import Player from './components/Player.jsx'
 import ReadAlongBar from './components/ReadAlongBar.jsx'
-import { loadDemoCatalog, buildCatalog, buildShelfTree, searchItems, findReadAlongFor } from './lib/catalogDrive.js'
+import { loadDemoCatalog, buildCatalog, buildShelfTree, searchItems, findReadAlongFor, sortItems } from './lib/catalogDrive.js'
+import { createCoverQueue, extractCoverBlob, extractedCoverId, EXTRACTABLE_FORMATS } from './lib/covers.js'
 import * as drive from './lib/drive.js'
 import * as cache from './lib/cache.js'
 import {
   LOCAL_ACCEPT, formatForFile, localCoverId, makeLocalItem,
   loadLocalItems, saveLocalItems, upsertLocalItem, removeLocalItem,
-  extractLocalMetadata,
+  extractLocalMetadata, shrinkCoverBlob,
 } from './lib/localLibrary.js'
 import {
   runNetworkProbes, loadCapacitorHttp, formatProbeReport,
@@ -41,54 +42,60 @@ const I = {
   play: 'M7 4l13 8-13 8z',
 }
 
-// Catalog ("Book Covers" folder) cover resolution: items carry a
-// coverId, resolved lazily — only when a card scrolls into view,
-// max 4 downloads at once, object URLs cached for the session.
-// Covers go through the same cache as books, so re-opening the app
-// reuses them without re-download.
-const coverUrlCache = new Map() // coverId -> object URL
-const coverPending = new Map() // coverId -> Promise<object URL|null>
-let coverActive = 0
-const coverQueue = []
-function loadCoverUrl(coverItem) {
-  if (!coverItem?.id) return Promise.resolve(null)
-  if (coverUrlCache.has(coverItem.id)) return Promise.resolve(coverUrlCache.get(coverItem.id))
-  if (coverPending.has(coverItem.id)) return coverPending.get(coverItem.id)
-  const job = new Promise((resolve) => {
-    const run = async () => {
-      coverActive++
-      try {
-        const entry = await cache.ensure(coverItem,
-          String(coverItem.id).startsWith('local-cover:')
-            ? async () => { throw new Error('local cover not in cache') }
-            : drive.driveFetchFn)
-        const blob = entry?.blob || (entry instanceof Blob ? entry : null)
-        const url = blob ? URL.createObjectURL(blob) : null
-        if (url) coverUrlCache.set(coverItem.id, url)
-        resolve(url)
-      } catch { resolve(null) } finally {
-        coverActive--
-        coverPending.delete(coverItem.id)
-        const next = coverQueue.shift()
-        if (next) next()
-      }
-    }
-    if (coverActive < 4) run()
-    else coverQueue.push(run)
-  })
-  coverPending.set(coverItem.id, job)
-  return job
+// Cover resolution, lazy + progressive: only when a card scrolls
+// into view, max 3 at once, object URLs cached for the session.
+// Priority: Book Covers folder match / local cover (coverId) first;
+// otherwise extract from the file itself via Drive range requests
+// (EPUB/CBZ zip index, M4B covr, MP3 APIC — see covers.js; CBR/PDF
+// stay placeholder until open). Extracted thumbnails cache under
+// extractedCoverId(item) in the same store as books.
+const coverUrlCache = new Map() // cover key -> object URL
+async function fetchCoverBlob({ coverItem, item }) {
+  if (coverItem?.id) {
+    const entry = await cache.ensure(coverItem,
+      String(coverItem.id).startsWith('local-cover:')
+        ? async () => { throw new Error('local cover not in cache') }
+        : drive.driveFetchFn)
+    return entry?.blob || (entry instanceof Blob ? entry : null)
+  }
+  if (!item || !EXTRACTABLE_FORMATS.has(item.format)) return null
+  const thumbId = extractedCoverId(item)
+  const cached = await cache.getCachedBlob(thumbId).catch(() => null)
+  if (cached?.size) return cached
+  const raw = await extractCoverBlob(item, { rangeFetch: drive.driveRangeFetch })
+  if (!raw) return null
+  const thumb = await shrinkCoverBlob(raw).catch(() => null) || raw
+  await cache.storeCached({ id: thumbId, name: `${item.title} cover`, format: 'cover' }, thumb)
+    .catch(() => {}) // thumbnail cache is best-effort
+  return thumb
+}
+const coverQueue = createCoverQueue({
+  concurrency: 3,
+  load: async (key, payload) => {
+    const blob = await fetchCoverBlob(payload).catch(() => null)
+    const url = blob ? URL.createObjectURL(blob) : null
+    if (url) coverUrlCache.set(key, url)
+    return url
+  },
+})
+function loadCoverUrl(coverItem, item = null) {
+  const key = coverItem?.id || (item ? extractedCoverId(item) : null)
+  if (!key) return Promise.resolve(null)
+  if (coverUrlCache.has(key)) return Promise.resolve(coverUrlCache.get(key))
+  return coverQueue.request(key, { coverItem, item })
 }
 
 function Cover({ item, square, cached, pinned, coverItem, canFetchCover }) {
   const h = hue(item.seriesPath?.join('/') || item.title)
   const ref = useRef(null)
+  const coverKey = coverItem?.id || extractedCoverId(item)
   const [url, setUrl] = useState(() =>
-    item.coverUrl || (item.coverId && coverUrlCache.get(item.coverId)) || '')
+    item.coverUrl || coverUrlCache.get(coverKey) || '')
   useEffect(() => {
-    if (url || !canFetchCover || !coverItem) return undefined
+    if (url || !canFetchCover) return undefined
+    if (!coverItem && !EXTRACTABLE_FORMATS.has(item.format)) return undefined
     let cancelled = false
-    const load = () => loadCoverUrl(coverItem).then((u) => { if (!cancelled && u) setUrl(u) })
+    const load = () => loadCoverUrl(coverItem, item).then((u) => { if (!cancelled && u) setUrl(u) })
     const el = ref.current
     if (!el || typeof IntersectionObserver === 'undefined') { load(); return undefined }
     const io = new IntersectionObserver((entries) => {
@@ -96,7 +103,7 @@ function Cover({ item, square, cached, pinned, coverItem, canFetchCover }) {
     }, { rootMargin: '400px' })
     io.observe(el)
     return () => { cancelled = true; io.disconnect() }
-  }, [url, canFetchCover, coverItem])
+  }, [url, canFetchCover, coverItem, item])
   return (
     <div className={`cover${square ? ' square' : ''}`} ref={ref}>
       {url
@@ -250,7 +257,8 @@ export default function App() {
   }, [items, localItems])
   const coverProps = (item) => ({
     coverItem: item?.coverId ? coverById.get(item.coverId) || null : null,
-    canFetchCover: mode === 'drive' || String(item?.coverId || '').startsWith('local-cover:'),
+    canFetchCover: (mode === 'drive' && item?.source !== 'local') ||
+      String(item?.coverId || '').startsWith('local-cover:'),
   })
   const tree = useMemo(() => buildShelfTree(readable), [readable])
   const tabs = useMemo(() => tree.filter((n) => n.count > 0).map((n) => n.name), [tree])
@@ -267,7 +275,7 @@ export default function App() {
     let list = readable.filter((i) => i.shelf === tab)
     if (folder) list = list.filter((i) => i.shelf === folder.shelf &&
       folder.seriesPath.every((seg, idx) => i.seriesPath[idx] === seg))
-    return list
+    return sortItems(list) // ascending natural: v01..v09, 01..10
   }, [readable, query, tab, folder])
 
   const subfolders = useMemo(() => {

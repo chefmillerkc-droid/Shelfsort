@@ -677,6 +677,23 @@ export async function downloadFile(itemOrId, { onProgress, signal } = {}) {
 // Adapter matching cache.ensure(item, fetchFn, onProgress).
 export const driveFetchFn = (item, onProgress) => downloadFile(item, { onProgress })
 
+// Range download [start, end) as a Blob — cover extraction reads
+// zip tails / ID3 tags / moov heads without downloading whole
+// books. Drive honors Range with 206; a 200 (range ignored) is
+// sliced locally so callers still get exactly the bytes asked for.
+export async function downloadRange(itemOrId, start, end, { signal } = {}) {
+  const id = typeof itemOrId === 'string' ? itemOrId : itemOrId?.id
+  if (!id) throw new DriveError('downloadRange: item id is required')
+  const s = Math.max(0, Math.floor(start) || 0)
+  const e = Math.max(s, Math.floor(end) || 0)
+  if (e <= s) return new Blob([])
+  const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(id)}?alt=media`,
+    { signal, headers: { Range: `bytes=${s}-${e - 1}` } })
+  const blob = await res.blob()
+  return res.status === 206 ? blob : blob.slice(s, e)
+}
+export const driveRangeFetch = (item, start, end) => downloadRange(item, start, end)
+
 // --- Positions file ---------------------------------------------------
 // Shape is opaque to this layer: { [itemId]: { ..., updatedAt } }.
 // Local copy is always written first and is the fallback whenever
