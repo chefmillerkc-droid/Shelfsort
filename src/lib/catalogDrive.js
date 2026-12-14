@@ -45,6 +45,15 @@ export function stripLeadingNumber(s) {
     .trim()
 }
 
+// Placeholder-cover initial: first letter of the title with any
+// leading track/series number stripped ("03 Beneath the Sugar Sky"
+// -> "B", not "0"). Falls back to the first alphanumeric, then '?'.
+export function placeholderInitial(title) {
+  const stripped = stripLeadingNumber(String(title || '').replace(/^[^A-Za-z0-9]+/, ''))
+  const m = /[A-Za-z]/.exec(stripped) || /[A-Za-z0-9]/.exec(String(title || ''))
+  return m ? m[0].toUpperCase() : '?'
+}
+
 // Display title from a filename: drop a known extension, drop the
 // leading number, turn filename underscores into spaces. Nothing else
 // is interpreted — "White Trash Warlock - David R. Slayton" keeps its

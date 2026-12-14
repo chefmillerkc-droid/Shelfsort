@@ -1,4 +1,8 @@
-// M4B / MP3 audiobook metadata + chapters, parsed client-side.
+// M4B / MP3 audiobook metadata, chapters + embedded cover art,
+// parsed client-side. Cover: MP4 'covr' data box (type indicator
+// 13 = JPEG, 14 = PNG; magic bytes sniffed as a cross-check) and
+// ID3v2 'APIC' frames. Covers are capped — a multi-megabyte "cover"
+// is a poster scan, not artwork the player needs in heap.
 // M4B is an MP4 container. Chapters are looked for in two places:
 //  1. A Nero 'chpl' atom (tolerant parsing: several header layouts
 //     are tried, entries must be monotonic and within the duration).
@@ -6,6 +10,32 @@
 //     'chpl' chapters are found, the book falls back to a single
 //     track with time-based bookmarks, which the player supports.
 // No chapter data is invented: chapters=[] means "none embedded".
+export const MAX_COVER_BYTES = 8 * 1024 * 1024
+
+// Image mime from magic bytes; '' when not a recognized image.
+export function sniffImageMime(bytes) {
+  if (!bytes || bytes.length < 4) return ''
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png'
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return 'image/gif'
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp'
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp'
+  return ''
+}
+
+export function bytesToDataUrl(bytes, mime) {
+  let bin = ''
+  const CHUNK = 0x8000
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK))
+  }
+  const b64 = typeof btoa === 'function'
+    ? btoa(bin)
+    : Buffer.from(bytes).toString('base64') // node tests
+  return `data:${mime};base64,${b64}`
+}
+
 function readU32(dv, off) { return dv.getUint32(off, false) }
 function readU64(dv, off) {
   // Big-endian 64-bit as a Number (safe for audio durations).
@@ -86,14 +116,49 @@ function parseChpl(dv, box, durationSec) {
   return []
 }
 
+// Locate the image inside an ilst 'covr' item's 'data' box.
+// data box: 4 size, 4 'data', 4 type-indicator, 4 locale, then image.
+// Returns { start, end, mime } (absolute offsets into dv) or null.
+// Exported for playerEngine's slice-based reader, which parses the
+// covr item header alone and then slices the image bytes out of the
+// Blob without copying the whole file.
+export function locateCovrImage(dv, itemStart, itemEnd) {
+  let inner = itemStart + 8
+  while (inner + 8 <= itemEnd) {
+    const isize = readU32(dv, inner)
+    const itype = String.fromCharCode(dv.getUint8(inner + 4), dv.getUint8(inner + 5), dv.getUint8(inner + 6), dv.getUint8(inner + 7))
+    if (isize < 8 || inner + isize > itemEnd) break
+    if (itype === 'data' && isize > 16) {
+      const typeIndicator = readU32(dv, inner + 8)
+      const start = inner + 16
+      const end = inner + isize
+      if (end - start > MAX_COVER_BYTES) return null
+      const headLen = Math.max(0, Math.min(16, end - start, dv.byteLength - start))
+      const head = new Uint8Array(dv.buffer, dv.byteOffset + start, headLen)
+      const mime = sniffImageMime(head)
+        || (typeIndicator === 13 ? 'image/jpeg' : typeIndicator === 14 ? 'image/png' : '')
+      if (!mime) return null
+      return { start, end, mime }
+    }
+    inner += isize
+  }
+  return null
+}
+
 function parseIlst(dv, box) {
   // ilst children are 4-char keys with a data box inside.
   const out = {}
+  let cover = null
   let off = box.dataStart
   while (off + 8 <= box.dataEnd) {
     let size = readU32(dv, off)
     if (size < 8 || off + size > box.dataEnd) break
     const key = String.fromCharCode(dv.getUint8(off + 4), dv.getUint8(off + 5), dv.getUint8(off + 6), dv.getUint8(off + 7))
+    if (key === 'covr') {
+      if (!cover) cover = locateCovrImage(dv, off, off + size)
+      off += size
+      continue
+    }
     // Find a 'data' box inside this item.
     let inner = off + 8
     while (inner + 8 <= off + size) {
@@ -110,7 +175,7 @@ function parseIlst(dv, box) {
     }
     off += size
   }
-  return out
+  return { meta: out, cover }
 }
 
 export function parseAudio(arrayBuffer, fallbackName = 'Unknown audiobook') {
@@ -135,8 +200,18 @@ export function parseAudio(arrayBuffer, fallbackName = 'Unknown audiobook') {
   }
 
   let meta = {}
+  let cover = null
   const ilst = boxes.find((b) => b.type === 'ilst')
-  if (ilst) { try { meta = parseIlst(dv, ilst) } catch { /* ignore */ } }
+  if (ilst) {
+    try { ({ meta, cover } = parseIlst(dv, ilst)) } catch { /* ignore */ }
+  }
+  let coverDataUrl = ''
+  if (cover) {
+    try {
+      const bytes = new Uint8Array(dv.buffer, dv.byteOffset + cover.start, cover.end - cover.start)
+      coverDataUrl = bytesToDataUrl(bytes, cover.mime)
+    } catch { coverDataUrl = '' }
+  }
 
   const title = meta['©nam'] || meta['nam'] || fallbackName.replace(/\.(m4b|m4a|mp4|mp3)$/i, '').replace(/[_-]+/g, ' ').trim()
   const author = meta['©ART'] || meta['aART'] || ''
@@ -165,32 +240,87 @@ export function parseAudio(arrayBuffer, fallbackName = 'Unknown audiobook') {
     isbn: '',
     series: '',
     seriesIndex: '',
-    coverDataUrl: '',
+    coverDataUrl,
     durationSec: durationSec && Number.isFinite(durationSec) ? durationSec : null,
     chapters: cleanChapters,
-    // Cover art in MP4 ('covr') is binary and large; the player
-    // shows a placeholder unless the user adds a cover via Fix Review.
     hasEmbeddedChapters: cleanChapters.length > 0,
   }
 }
 
-// Minimal ID3v2 text-frame reader for MP3s (TIT2/TPE1/TALB).
+// ID3v2 tag size (synchsafe) from the 10-byte header, or 0.
+export function id3TagSize(bytes) {
+  if (!bytes || bytes.length < 10) return 0
+  if (!(bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33)) return 0
+  return 10 + ((bytes[6] & 0x7f) << 21 | (bytes[7] & 0x7f) << 14
+    | (bytes[8] & 0x7f) << 7 | (bytes[9] & 0x7f))
+}
+
+// APIC frame body -> { start, end, mime } offsets into `bytes`
+// (relative to frame body start), or null. Body: encoding byte,
+// latin1 mime + NUL, picture-type byte, description + terminator
+// (double NUL for UTF-16 encodings 1/2), then image bytes.
+export function locateApicImage(bytes, bodyStart, bodyEnd) {
+  if (bodyEnd - bodyStart < 4) return null
+  const encoding = bytes[bodyStart]
+  let p = bodyStart + 1
+  let mime = ''
+  while (p < bodyEnd && bytes[p] !== 0) { mime += String.fromCharCode(bytes[p]); p++ }
+  if (p >= bodyEnd) return null
+  p++ // mime NUL
+  if (p >= bodyEnd) return null
+  p++ // picture type
+  if (encoding === 1 || encoding === 2) {
+    // UTF-16 description: scan for aligned double NUL.
+    let found = false
+    while (p + 1 < bodyEnd) {
+      if (bytes[p] === 0 && bytes[p + 1] === 0) { p += 2; found = true; break }
+      p += 2
+    }
+    if (!found) return null
+  } else {
+    while (p < bodyEnd && bytes[p] !== 0) p++
+    if (p >= bodyEnd) return null
+    p++
+  }
+  if (p >= bodyEnd || bodyEnd - p > MAX_COVER_BYTES) return null
+  const sniffed = sniffImageMime(bytes.subarray(p, Math.min(bodyEnd, p + 16)))
+  const finalMime = sniffed || (mime.startsWith('image/') ? mime : '')
+  if (!finalMime) return null
+  return { start: p, end: bodyEnd, mime: finalMime }
+}
+
+// Minimal ID3v2 reader for MP3s (TIT2/TPE1/TALB text + APIC cover).
 export function parseMp3Tags(arrayBuffer, fallbackName = 'Unknown audiobook') {
   const bytes = new Uint8Array(arrayBuffer)
-  const out = { title: '', author: '', album: '' }
-  if (!(bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33)) return out
+  const out = { title: '', author: '', album: '', coverDataUrl: '', cover: null }
+  const tagSize = id3TagSize(bytes)
+  if (!tagSize) return out
+  const major = bytes[3]
   let pos = 10
-  const end = Math.min(bytes.length, 10 + ((bytes[6] & 0x7f) << 21 | (bytes[7] & 0x7f) << 14 | (bytes[8] & 0x7f) << 7 | (bytes[9] & 0x7f)))
+  const end = Math.min(bytes.length, tagSize)
   const dec = new TextDecoder('utf-8', { fatal: false })
   while (pos + 10 <= end) {
     const id = dec.decode(bytes.slice(pos, pos + 4))
-    const size = (bytes[pos + 4] << 24) | (bytes[pos + 5] << 16) | (bytes[pos + 6] << 8) | bytes[pos + 7]
+    if (!/^[A-Z0-9]{4}$/.test(id)) break
+    // v2.4 frame sizes are synchsafe; v2.3 and earlier are plain u32.
+    const size = major >= 4
+      ? ((bytes[pos + 4] & 0x7f) << 21 | (bytes[pos + 5] & 0x7f) << 14
+        | (bytes[pos + 6] & 0x7f) << 7 | (bytes[pos + 7] & 0x7f))
+      : ((bytes[pos + 4] << 24) | (bytes[pos + 5] << 16) | (bytes[pos + 6] << 8) | bytes[pos + 7])
     if (size <= 0 || pos + 10 + size > bytes.length) break
     if (['TIT2', 'TPE1', 'TALB'].includes(id)) {
       const text = dec.decode(bytes.slice(pos + 11, pos + 10 + size)).replace(/\0/g, '').trim()
       if (id === 'TIT2') out.title = text
       if (id === 'TPE1') out.author = text
       if (id === 'TALB') out.album = text
+    } else if (id === 'APIC' && !out.coverDataUrl) {
+      const img = locateApicImage(bytes, pos + 10, pos + 10 + size)
+      if (img) {
+        // Copy: a subarray view would retain the whole tag buffer.
+        out.cover = { bytes: bytes.slice(img.start, img.end), mime: img.mime }
+        try { out.coverDataUrl = bytesToDataUrl(out.cover.bytes, img.mime) }
+        catch { /* cover is best-effort */ }
+      }
     }
     pos += 10 + size
   }

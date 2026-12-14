@@ -261,6 +261,7 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
   const [panelIdx, setPanelIdx] = useState(0)
   const [imgInfo, setImgInfo] = useState(null) // { page, width, height }
   const [stageSize, setStageSize] = useState(null)
+  const [panning, setPanning] = useState(false)
   const [, force] = useReducer((n) => n + 1, 0)
 
   const bufferRef = useRef(null)
@@ -454,7 +455,7 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
     const img = new Image()
     img.onload = () => {
       try {
-        const scale = Math.min(1, 480 / img.naturalWidth)
+        const scale = Math.min(1, 640 / img.naturalWidth)
         const canvas = document.createElement('canvas')
         canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
         canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
@@ -483,10 +484,32 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
   const panels = guided ? panelsRef.current.get(page) : null
   const panel = panels ? panels[Math.min(panelIdx, panels.length - 1)] : null
 
-  // Drive the transform to the current panel.
+  // Drive the transform to the current panel: frame+zoom, then a
+  // slow left->right pan across wide panels (crop reveals as it
+  // moves). Tap/swipe advance cancels via effect cleanup.
   useEffect(() => {
-    if (!guided || !panel || !stageSize || !imgInfo || imgInfo.page !== page) return
-    applyExternal(panelTransform(panel, stageSize, imgInfo))
+    if (!guided || !panel || !stageSize || !imgInfo || imgInfo.page !== page) return undefined
+    const t = panelTransform(panel, stageSize, imgInfo)
+    applyExternal(t)
+    setPanning(false)
+    if (!t.pan) return undefined
+    if (typeof window !== 'undefined'
+      && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return undefined
+    let raf = 0
+    // Let the 0.45s frame-zoom settle before panning.
+    const timer = setTimeout(() => {
+      setPanning(true)
+      const start = performance.now()
+      const step = (now) => {
+        const k = Math.min(1, (now - start) / t.pan.durationMs)
+        const eased = k < 0.5 ? 2 * k * k : 1 - ((-2 * k + 2) ** 2) / 2
+        applyExternal({ scale: t.scale, x: t.pan.fromX + (t.pan.toX - t.pan.fromX) * eased, y: t.y })
+        if (k < 1) raf = requestAnimationFrame(step)
+        else setPanning(false)
+      }
+      raf = requestAnimationFrame(step)
+    }, 500)
+    return () => { clearTimeout(timer); cancelAnimationFrame(raf); setPanning(false) }
   }, [guided, panel, stageSize, imgInfo, page, applyExternal])
 
   useEffect(() => {
@@ -508,11 +531,12 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
     const t = panelTransform(panel, stageSize, imgInfo)
     const px = (stageSize.width - t.dw) / 2 + panel.x * t.dw
     const py = (stageSize.height - t.dh) / 2 + panel.y * t.dh
+    // Follow the live transform so the dim overlay tracks the pan.
     focusStyle = {
-      left: stageSize.width / 2 + (px - stageSize.width / 2) * t.scale + t.x,
-      top: stageSize.height / 2 + (py - stageSize.height / 2) * t.scale + t.y,
-      width: panel.w * t.dw * t.scale,
-      height: panel.h * t.dh * t.scale,
+      left: stageSize.width / 2 + (px - stageSize.width / 2) * transform.scale + transform.x,
+      top: stageSize.height / 2 + (py - stageSize.height / 2) * transform.scale + transform.y,
+      width: panel.w * t.dw * transform.scale,
+      height: panel.h * t.dh * transform.scale,
     }
   }
 
@@ -521,7 +545,7 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
       <div className="cr-stage" ref={stageRef} {...handlers}>
         {status === 'ready' && currentUrl && (
           <div
-            className={`cr-page-wrap${guided ? ' cr-guided' : ''}`}
+            className={`cr-page-wrap${guided ? ' cr-guided' : ''}${panning ? ' cr-panning' : ''}`}
             style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` }}
           >
             <img
@@ -533,7 +557,7 @@ export default function ComicReader({ item, blob, initialPage = 0, onPosition, o
             />
           </div>
         )}
-        {focusStyle && <div className="cr-panel-focus" style={focusStyle} />}
+        {focusStyle && <div className={`cr-panel-focus${panning ? ' cr-panning' : ''}`} style={focusStyle} />}
         {status === 'ready' && !currentUrl && (
           <div className="cr-message">
             <div className="cr-spinner" />

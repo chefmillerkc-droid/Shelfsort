@@ -31,12 +31,63 @@ const I = {
   play: 'M7 4l13 8-13 8z',
 }
 
-function Cover({ item, square, cached, pinned }) {
+// Catalog ("Book Covers" folder) cover resolution: items carry a
+// coverId, resolved lazily — only when a card scrolls into view,
+// max 4 downloads at once, object URLs cached for the session.
+// Covers go through the same 1.5GB cache as books (evictable,
+// unpinned), so re-opening the app reuses them without re-download.
+const coverUrlCache = new Map() // coverId -> object URL
+const coverPending = new Map() // coverId -> Promise<object URL|null>
+let coverActive = 0
+const coverQueue = []
+function loadCoverUrl(coverItem) {
+  if (!coverItem?.id) return Promise.resolve(null)
+  if (coverUrlCache.has(coverItem.id)) return Promise.resolve(coverUrlCache.get(coverItem.id))
+  if (coverPending.has(coverItem.id)) return coverPending.get(coverItem.id)
+  const job = new Promise((resolve) => {
+    const run = async () => {
+      coverActive++
+      try {
+        const entry = await cache.ensure(coverItem, drive.driveFetchFn)
+        const blob = entry?.blob || (entry instanceof Blob ? entry : null)
+        const url = blob ? URL.createObjectURL(blob) : null
+        if (url) coverUrlCache.set(coverItem.id, url)
+        resolve(url)
+      } catch { resolve(null) } finally {
+        coverActive--
+        coverPending.delete(coverItem.id)
+        const next = coverQueue.shift()
+        if (next) next()
+      }
+    }
+    if (coverActive < 4) run()
+    else coverQueue.push(run)
+  })
+  coverPending.set(coverItem.id, job)
+  return job
+}
+
+function Cover({ item, square, cached, pinned, coverItem, canFetchCover }) {
   const h = hue(item.seriesPath?.join('/') || item.title)
+  const ref = useRef(null)
+  const [url, setUrl] = useState(() =>
+    item.coverUrl || (item.coverId && coverUrlCache.get(item.coverId)) || '')
+  useEffect(() => {
+    if (url || !canFetchCover || !coverItem) return undefined
+    let cancelled = false
+    const load = () => loadCoverUrl(coverItem).then((u) => { if (!cancelled && u) setUrl(u) })
+    const el = ref.current
+    if (!el || typeof IntersectionObserver === 'undefined') { load(); return undefined }
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { io.disconnect(); load() }
+    }, { rootMargin: '400px' })
+    io.observe(el)
+    return () => { cancelled = true; io.disconnect() }
+  }, [url, canFetchCover, coverItem])
   return (
-    <div className={`cover${square ? ' square' : ''}`}>
-      {item.coverUrl
-        ? <img src={item.coverUrl} alt="" loading="lazy" />
+    <div className={`cover${square ? ' square' : ''}`} ref={ref}>
+      {url
+        ? <img src={url} alt="" loading="lazy" />
         : <div className="ph" style={{ background: `linear-gradient(160deg,hsl(${h} 38% 30%),hsl(${(h + 40) % 360} 42% 16%))` }}>
             <div className="pt">{item.title}</div>
             {item.author ? <div className="pa">{item.author}</div> : null}
@@ -105,6 +156,12 @@ export default function App() {
   }
 
   const readable = useMemo(() => items.filter((i) => ['epub', 'pdf', 'cbz', 'cbr', 'm4b', 'mp3', 'm4a'].includes(i.format)), [items])
+  const coverById = useMemo(() => new Map(
+    items.filter((i) => i.format === 'cover').map((i) => [i.id, i])), [items])
+  const coverProps = (item) => ({
+    coverItem: item?.coverId ? coverById.get(item.coverId) || null : null,
+    canFetchCover: mode === 'drive',
+  })
   const tree = useMemo(() => buildShelfTree(readable), [readable])
   const tabs = useMemo(() => tree.filter((n) => n.count > 0).map((n) => n.name), [tree])
   useEffect(() => { if (tabs.length && !tabs.includes(tab)) setTab(tabs[0]) }, [tabs, tab])
@@ -160,8 +217,16 @@ export default function App() {
       : ['cbz', 'cbr'].includes(item.format) ? 'comic'
       : item.format === 'pdf' ? 'pdf' : 'audio'
     const pair = findReadAlongFor(item, readable)
+    // Player cover fallback: embedded art (extracted in the engine)
+    // wins; the catalog/Drive cover is next. Resolve it now so the
+    // player has it even when the file has no embedded cover.
+    let itemWithCover = item
+    if (kind === 'audio' && !item.coverUrl && item.coverId && mode === 'drive') {
+      const url = await loadCoverUrl(coverById.get(item.coverId)).catch(() => null)
+      if (url) itemWithCover = { ...item, coverUrl: url }
+    }
     setDetail(null)
-    setOpen({ item, blob, kind, pair })
+    setOpen({ item: itemWithCover, blob, kind, pair })
   }
 
   async function openLocalFile(file) {
@@ -204,7 +269,7 @@ export default function App() {
     <div className="grid">
       {list.map((item) => (
         <button key={item.id} className="bookcard" onClick={() => setDetail(item)}>
-          <Cover item={item} square={['m4b', 'mp3', 'm4a'].includes(item.format)}
+          <Cover item={item} {...coverProps(item)} square={['m4b', 'mp3', 'm4a'].includes(item.format)}
             cached={cachedIds.has(item.id)} pinned={pinnedIds.has(item.id)} />
           <div className="t">{item.title}</div>
           <div className="a">{item.author || item.seriesPath[item.seriesPath.length - 1] || item.format.toUpperCase()}</div>
@@ -249,7 +314,7 @@ export default function App() {
               <div className="continue-row">
                 {continueItems.map(({ item, pos }) => (
                   <button key={item.id} className="continue-card" onClick={() => openItem(item)}>
-                    <Cover item={item} cached={cachedIds.has(item.id)} pinned={pinnedIds.has(item.id)} />
+                    <Cover item={item} {...coverProps(item)} cached={cachedIds.has(item.id)} pinned={pinnedIds.has(item.id)} />
                     <div className="t">{item.title}</div>
                     <div className="p">{Math.round(pos.percent || 0)}% complete</div>
                   </button>
@@ -262,7 +327,7 @@ export default function App() {
             const first = readable.find((i) => i.shelf === t)
             return (
               <button key={t} className="shelfrow" onClick={() => { setTab(t); setFolder(null); setNav('shelves') }}>
-                <span className="stack">{first ? <Cover item={first} cached /> : null}</span>
+                <span className="stack">{first ? <Cover item={first} {...coverProps(first)} cached /> : null}</span>
                 <span><span className="nm">{t}</span><div className="ct">{tree.find((n) => n.name === t)?.count ?? 0} items</div></span>
                 <span className="arrow"><Icon d={I.arrow} /></span>
               </button>
@@ -288,7 +353,7 @@ export default function App() {
             return (
               <button key={name} className="shelfrow" onClick={() =>
                 setFolder({ shelf: tab, seriesPath: [...(folder?.seriesPath || []), name] })}>
-                <span className="stack">{first ? <Cover item={first} cached /> : null}</span>
+                <span className="stack">{first ? <Cover item={first} {...coverProps(first)} cached /> : null}</span>
                 <span><span className="nm">{name}</span><div className="ct">{count} items</div></span>
                 <span className="arrow"><Icon d={I.arrow} /></span>
               </button>
@@ -325,7 +390,7 @@ export default function App() {
       {detail && (
         <div className="sheetwrap" onClick={() => setDetail(null)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <Cover item={detail} square={['m4b', 'mp3', 'm4a'].includes(detail.format)}
+            <Cover item={detail} {...coverProps(detail)} square={['m4b', 'mp3', 'm4a'].includes(detail.format)}
               cached={cachedIds.has(detail.id)} pinned={pinnedIds.has(detail.id)} />
             <h2>{detail.title}</h2>
             <div className="sub">{detail.author || detail.seriesPath.join(' · ')}</div>

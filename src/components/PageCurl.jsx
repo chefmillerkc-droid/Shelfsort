@@ -36,7 +36,9 @@
 // Visual: true fold geometry (lib/curl.js), not a rigid pivot. Forward:
 // flat front of the current page is clipped at a fold line that follows
 // the finger at half speed (inextensible sheet), the turned-over part
-// shows as a mirrored, shaded back-of-page flap between the dragged
+// shows as an OPAQUE blank back-of-page flap (theme page colour +
+// shading gradient only — no mirrored text showing through; Casey
+// found the reverse image distracting, 2026-12-14) between the dragged
 // edge and the fold, and the next page is revealed right of the fold
 // with a cast shadow hugging it. Backward mirrors this for the incoming
 // previous page. Clip-path/transform/opacity only.
@@ -242,12 +244,12 @@ export default function PageCurl({
   const tilt = turning ? foldTiltPx(q, grabFrac) : 0
 
   // Layers: under (revealed page) -> flat front (clipped at fold) ->
-  // back-of-page flap (mirrored copy) -> shadows. At rest only the
+  // back-of-page flap (opaque blank) -> shadows. At rest only the
   // current page renders, unclipped, untransformed: clean full page.
   let under = null
   let flat = page
   let flatStyle
-  let flap = null // { node, left, width, innerTx, gradient }
+  let flap = null // { left, width, gradient } — opaque blank paper back
   let cast = null
 
   if (!turning) {
@@ -263,10 +265,8 @@ export default function PageCurl({
     }
     if (g.flapWidth > 0.5) {
       flap = {
-        node: page,
         left: g.flapLeft,
         width: g.flapWidth,
-        innerTx: g.flapInnerTranslateX,
         // Back of sheet: darker overall, highlight rolling toward
         // the fold (right edge), deep shade at the dragged edge.
         gradient: `linear-gradient(90deg, rgba(0,0,0,${(0.25 + shade * 0.55).toFixed(3)}) 0%, rgba(0,0,0,${(shade * 0.18).toFixed(3)}) 55%, rgba(255,255,255,${(shade * 0.22).toFixed(3)}) 88%, rgba(0,0,0,${(shade * 0.7).toFixed(3)}) 100%)`,
@@ -284,10 +284,8 @@ export default function PageCurl({
     }
     if (g.flapWidth > 0.5) {
       flap = {
-        node: prevPage,
         left: g.flapLeft,
         width: g.flapWidth,
-        innerTx: g.flapInnerTranslateX,
         gradient: `linear-gradient(270deg, rgba(0,0,0,${(0.25 + shade * 0.55).toFixed(3)}) 0%, rgba(0,0,0,${(shade * 0.18).toFixed(3)}) 55%, rgba(255,255,255,${(shade * 0.22).toFixed(3)}) 88%, rgba(0,0,0,${(shade * 0.7).toFixed(3)}) 100%)`,
       }
     }
@@ -334,12 +332,8 @@ export default function PageCurl({
           aria-hidden="true"
           style={{ left: flap.left, width: flap.width }}
         >
-          <div
-            className="ss-curl-flap-inner"
-            style={{ width: w, transform: `translateX(${flap.innerTx}px) scaleX(-1)` }}
-          >
-            {renderNode(flap.node)}
-          </div>
+          {/* Opaque blank paper back: theme colour from CSS, shading
+              gradient only. No page copy — nothing shows through. */}
           <div className="ss-curl-shade" style={{ background: flap.gradient }} />
         </div>
       )}

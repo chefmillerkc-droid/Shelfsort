@@ -27,8 +27,15 @@
 // in reading order. Always returns at least one rect.
 
 const WHITE_LUM = 232 // near-white paper
-const BLACK_LUM = 28 // near-black gutter/border
-const GUTTER_FRACTION = 0.98
+const BLACK_LUM = 44 // near-black gutter/border (anti-aliased scan borders are dark grey, not pure black)
+// A gutter line may mix white paper and black border along its
+// length (staggered panel edges), so white+black count together.
+// Thresholds are below 1 because balloons/captions/art frequently
+// cross a panel border for a stretch (Casey's X-Men page: top tier
+// of 3 vertical panels was missed at 0.98 single-class).
+const ROW_GUTTER_FRACTION = 0.94
+const COL_GUTTER_FRACTION = 0.78
+const GUTTER_FRACTION = 0.98 // white-margin trim stays strict
 const MAX_PANELS = 24
 const MIN_PANEL_W = 0.1 // fraction of page width
 const MIN_PANEL_H = 0.045 // fraction of page height
@@ -50,9 +57,9 @@ export function detectPanels(image, opts = {}) {
     return [{ x: 0, y: 0, w: 1, h: 1 }]
   }
 
-  // Downsample to a ~360px-wide grid; gutter geometry survives and
+  // Downsample to a <=720px grid; thin panel borders survive and
   // the scan stays cheap on a phone.
-  const step = Math.max(1, Math.ceil(Math.max(width, height) / 420))
+  const step = Math.max(1, Math.ceil(Math.max(width, height) / 720))
   const gw = Math.floor(width / step)
   const gh = Math.floor(height / step)
   if (gw < 8 || gh < 8) return [{ x: 0, y: 0, w: 1, h: 1 }]
@@ -78,7 +85,7 @@ export function detectPanels(image, opts = {}) {
       else if (c === 2) black++
     }
     const n = x1 - x0
-    return Math.max(white, black) / n >= GUTTER_FRACTION
+    return (white + black) / n >= ROW_GUTTER_FRACTION
   }
   function colGutter(x, y0, y1) {
     let white = 0
@@ -89,7 +96,7 @@ export function detectPanels(image, opts = {}) {
       else if (c === 2) black++
     }
     const n = y1 - y0
-    return Math.max(white, black) / n >= GUTTER_FRACTION
+    return (white + black) / n >= COL_GUTTER_FRACTION
   }
 
   // Shrink a region past white margins (page border / scan edge).
@@ -180,22 +187,71 @@ export function detectPanels(image, opts = {}) {
 }
 
 // Transform (for the reader's translate+scale, origin at stage
-// centre) that fits a panel rect into the stage with a small
-// margin. The page image is displayed contain-fit and centred, so
-// its on-stage size is derived from the stage + image aspect.
+// centre) that FRAMES a panel ComiXology-style: zoom in so the
+// panel fills a good share of the viewport height, cropping the
+// sides of wide panels rather than sitting at 1x with a highlight
+// (Casey's 2026-12-14 report: "Guided doesn't frame and zoom, it
+// just highlights" — full-width tiers fitted at scale 1).
+//
+// Returns { scale, x, y, dw, dh, pan } where x/y is the starting
+// transform. When the scaled panel is wider than the stage, pan
+// describes a slow left->right Ken Burns move { fromX, toX,
+// durationMs, cropFraction } for the reader to animate; tap-to-
+// advance interrupts it. pan is null when the panel fits.
 export function panelTransform(rect, stage, image, margin = 0.04) {
   const fit = Math.min(stage.width / image.width, stage.height / image.height)
   const dw = image.width * fit // displayed page size at scale 1
   const dh = image.height * fit
   const pw = rect.w * dw
   const ph = rect.h * dh
-  const scale = Math.min(
+  const fitScale = Math.min(
     (stage.width * (1 - margin * 2)) / pw,
     (stage.height * (1 - margin * 2)) / ph,
-    4,
   )
-  // Panel centre offset from stage centre, in unscaled stage px.
+  const isFullPage = rect.w > 0.95 && rect.h > 0.95
+  // Frame: panel height targets ~62% of viewport height, but cap
+  // the zoom so a short wide tier doesn't crop to a sliver; the
+  // pan reveals the rest. Small panels use fitScale (full frame).
+  const frameScale = (stage.height * 0.62) / ph
+  let scale = isFullPage
+    ? Math.min(fitScale, 1)
+    : Math.min(3.5, Math.max(fitScale, Math.min(frameScale, 2.4), 1.35))
+  scale = Math.max(scale, 0.5)
+
   const cx = (rect.x + rect.w / 2 - 0.5) * dw
   const cy = (rect.y + rect.h / 2 - 0.5) * dh
-  return { scale: Math.max(scale, 0.5), x: -cx * scale, y: -cy * scale, dw, dh }
+  // Clamp pan offsets so the scaled page never leaves a void at
+  // the stage edges when it is big enough to cover them.
+  const clampAxis = (v, scaled, stageLen) => {
+    if (scaled <= stageLen) return v
+    const max = (scaled - stageLen) / 2
+    return Math.min(max, Math.max(-max, v))
+  }
+  // Centre the panel in the viewport (ComiXology-style); the dim
+  // overlay darkens whatever page/stage surrounds it. Pan
+  // endpoints below stay clamped to page coverage so a panning
+  // wide panel never reveals a void at the sides.
+  const y = -cy * scale
+  const xCenter = -cx * scale
+
+  let pan = null
+  let x = xCenter
+  if (!isFullPage && pw * scale > stage.width * 1.08) {
+    const edge = 8
+    const fromX = clampAxis(
+      edge - stage.width / 2 - (rect.x - 0.5) * dw * scale, dw * scale, stage.width)
+    const toX = clampAxis(
+      stage.width / 2 - edge - (rect.x + rect.w - 0.5) * dw * scale, dw * scale, stage.width)
+    if (Math.abs(fromX - toX) > 24) {
+      const cropFraction = 1 - stage.width / (pw * scale)
+      pan = {
+        fromX,
+        toX,
+        cropFraction,
+        durationMs: Math.round(Math.min(4000, Math.max(2500, 2200 + cropFraction * 2600))),
+      }
+      x = fromX
+    }
+  }
+  return { scale, x, y, dw, dh, pan }
 }

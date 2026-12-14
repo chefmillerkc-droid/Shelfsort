@@ -14,6 +14,7 @@ import {
   createPlayerEngine, formatTime, percentComplete, timeLeftLabel,
   SPEEDS, SLEEP_OPTIONS,
 } from '../lib/playerEngine.js'
+import { placeholderInitial } from '../lib/catalogDrive.js'
 import './player.css'
 
 const Icon = ({ d, size = 24, fill = 'currentColor' }) => (
@@ -100,7 +101,7 @@ export default function Player({
           ? <img className="ss-cover" src={s.coverUrl} alt="" />
           : (
             <div className="ss-cover ss-cover-fallback" aria-hidden="true">
-              <span>{(s.title || '?').replace(/^[^A-Za-z0-9]+/, '').charAt(0).toUpperCase() || '?'}</span>
+              <span>{placeholderInitial(s.title)}</span>
             </div>
           )}
         <div className="ss-cover-progress"><div style={{ width: `${pct}%` }} /></div>

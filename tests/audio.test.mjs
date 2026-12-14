@@ -156,7 +156,7 @@ test('read-along inverse mapping epubChapterForAudio', () => {
 })
 
 test('readAudioMetadata never throws on junk / empty input', async () => {
-  assert.deepEqual(await readAudioMetadata(null), { title: '', author: '', durationSec: null, chapters: [] })
+  assert.deepEqual(await readAudioMetadata(null), { title: '', author: '', durationSec: null, chapters: [], coverBlob: null })
   const junk = {
     size: 100,
     slice: (a, b) => ({ arrayBuffer: async () => new ArrayBuffer(Math.max(0, b - a)) }),

@@ -111,23 +111,55 @@ test('degenerate input -> full-page rect, never throws', () => {
     [{ x: 0, y: 0, w: 1, h: 1 }])
 })
 
-test('panelTransform fits and centres a panel', () => {
+test('tier of 3 vertical panels + 2 tiers -> 5 panels (X-Men p5)', () => {
+  const img = page()
+  // Top tier: 3 vertical panels sharing black borders.
+  panel(img, 16, 14, 110, 180, [180, 60, 60])
+  panel(img, 126, 14, 90, 180, [60, 120, 200])
+  panel(img, 216, 14, 168, 180, [90, 180, 90])
+  // Art/balloon tails crossing the vertical borders — the real
+  // page does this and it must not defeat the vertical cut.
+  rect(img, 112, 60, 30, 34, [200, 120, 40])
+  rect(img, 202, 120, 30, 30, [40, 160, 160])
+  panel(img, 16, 206, 368, 180, [200, 160, 60])
+  panel(img, 16, 398, 368, 180, [120, 40, 140])
+  const panels = detectPanels(img)
+  assert.equal(panels.length, 5)
+  assert.ok(panels[0].x < panels[1].x && panels[1].x < panels[2].x, 'top tier left to right')
+  assert.ok(panels[2].y < panels[3].y && panels[3].y < panels[4].y, 'then tiers down')
+  assert.ok(panels[3].w > 0.85 && panels[4].w > 0.85)
+})
+
+test('panelTransform frames+zooms a full-width tier and pans it', () => {
   const stage = { width: 400, height: 800 }
   const image = { width: 800, height: 1200 }
-  // Top tier of a 4-tier page.
+  // Top tier of a 4-tier page: previously scale 1 (highlight only).
   const t = panelTransform({ x: 0.04, y: 0.02, w: 0.92, h: 0.22 }, stage, image)
-  // A full-width tier on a portrait phone can't zoom past ~1x
-  // without cropping; guided view centres it instead.
-  assert.ok(t.scale >= 0.99 && t.scale <= 4)
-  // A half-width panel does zoom.
+  assert.ok(t.scale > 1.5, `tier zooms, got ${t.scale}`)
+  // Panel height fills a good share of the viewport, not a strip.
+  assert.ok(0.22 * t.dh * t.scale > stage.height * 0.35)
+  // Wide panel crops horizontally -> Ken Burns pan left to right.
+  assert.ok(t.pan, 'wide tier pans')
+  assert.ok(t.pan.fromX > t.pan.toX, 'pan moves view rightward')
+  assert.equal(t.x, t.pan.fromX, 'starts at left edge of panel')
+  assert.ok(t.pan.durationMs >= 2500 && t.pan.durationMs <= 4000)
+  assert.ok(t.pan.cropFraction > 0.2 && t.pan.cropFraction < 0.8)
+  // Scaled page covers the stage width: no grey void at edges.
+  assert.ok(t.dw * t.scale >= stage.width)
+  assert.ok(Math.abs(t.pan.fromX) <= (t.dw * t.scale - stage.width) / 2 + 0.001)
+  assert.ok(Math.abs(t.pan.toX) <= (t.dw * t.scale - stage.width) / 2 + 0.001)
+})
+
+test('panelTransform fits a half-width panel without pan', () => {
+  const stage = { width: 400, height: 800 }
+  const image = { width: 800, height: 1200 }
   const half = panelTransform({ x: 0.04, y: 0.02, w: 0.44, h: 0.46 }, stage, image)
-  assert.ok(half.scale > 1.5 && half.scale <= 4)
-  assert.ok(t.y > 0, 'top panel shifts page down to centre it')
-  // Panel on screen must fit inside the stage.
-  assert.ok(0.92 * t.dw * t.scale <= stage.width)
-  assert.ok(0.22 * t.dh * t.scale <= stage.height)
-  // Full-page rect ~ identity.
+  assert.ok(half.scale > 1.5 && half.scale <= 3.5)
+  assert.equal(half.pan, null)
+  assert.ok(0.44 * half.dw * half.scale <= stage.width * 1.08)
+  // Full-page rect ~ identity, no pan.
   const full = panelTransform({ x: 0, y: 0, w: 1, h: 1 }, stage, image)
   assert.ok(Math.abs(full.x) < 1 && Math.abs(full.y) < 1)
   assert.ok(full.scale <= 1)
+  assert.equal(full.pan, null)
 })

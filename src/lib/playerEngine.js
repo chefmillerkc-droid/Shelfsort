@@ -25,7 +25,10 @@
 // a file URI (blobOrUri as a string, or item.audioFileUri) to get
 // ExoPlayer + lock-screen/screen-off playback. A Blob on native
 // still plays (HTML5 in the WebView) but has no background service.
-import { parseAudio, parseMp3Tags, formatTime } from './audio.js'
+import {
+  parseAudio, parseMp3Tags, formatTime, locateCovrImage, id3TagSize,
+  MAX_COVER_BYTES, bytesToDataUrl,
+} from './audio.js'
 import { mapChapters, audioChapterAtTime } from './readalong.js'
 
 export { formatTime }
@@ -211,19 +214,54 @@ function concatBytes(parts) {
   return out
 }
 
-// Read title/author/duration/chapters from a Blob WITHOUT loading it.
-// MP4: seek box headers, fetch only mvhd + ilst text items + chpl,
-// rebuild a miniature moov and let parseAudio do its normal job;
-// fall back to parseChplContent when parseAudio finds no chapters.
-// MP3: first 1MB for ID3. Anything else: empty metadata, no throw.
+// covr item -> typed image Blob via slice (no byte copy for a real
+// Blob; fs-shim blobs in tests get their bytes read once). Reads
+// only the item/data headers + 16 magic bytes to locate the image.
+async function extractCovrBlob(blob, item) {
+  try {
+    if (item.size > MAX_COVER_BYTES + 4096) return null
+    const head = await readSlice(blob, item.start, Math.min(item.size, 64))
+    const dv = new DataView(head.buffer, head.byteOffset, head.byteLength)
+    const img = locateCovrImage(dv, 0, item.size)
+    if (!img) return null
+    const start = item.start + img.start
+    const end = item.start + img.end
+    const sliced = blob.slice(start, end, img.mime)
+    if (typeof Blob !== 'undefined' && sliced instanceof Blob && sliced.size === end - start) {
+      return sliced
+    }
+    const bytes = await readSlice(blob, start, end - start)
+    return typeof Blob !== 'undefined' ? new Blob([bytes], { type: img.mime }) : null
+  } catch {
+    return null
+  }
+}
+
+// Read title/author/duration/chapters/cover from a Blob WITHOUT
+// loading it. MP4: seek box headers, fetch only mvhd + ilst text
+// items + chpl, rebuild a miniature moov and let parseAudio do its
+// normal job; fall back to parseChplContent when parseAudio finds
+// no chapters. The covr image is returned as coverBlob — a typed
+// Blob.slice of the source (no byte copy) when the source is a real
+// Blob. MP3: the ID3 tag only (header-declared size, capped).
+// Anything else: empty metadata, no throw.
 export async function readAudioMetadata(blob, fallbackName = 'Unknown audiobook') {
-  const empty = { title: '', author: '', durationSec: null, chapters: [] }
+  const empty = { title: '', author: '', durationSec: null, chapters: [], coverBlob: null }
   if (!blob || typeof blob.slice !== 'function' || !blob.size) return empty
   try {
     if (/\.mp3$/i.test(fallbackName)) {
-      const head = await readSlice(blob, 0, MAX_BOX_READ)
+      const header = await readSlice(blob, 0, 10)
+      const tagSize = id3TagSize(header)
+      const head = await readSlice(blob, 0,
+        tagSize ? Math.min(tagSize, MAX_COVER_BYTES + MAX_BOX_READ) : MAX_BOX_READ)
       const tags = parseMp3Tags(head.buffer.slice(head.byteOffset, head.byteOffset + head.byteLength), fallbackName)
-      return { title: tags.title || '', author: tags.author || '', durationSec: null, chapters: [] }
+      const coverBlob = tags.cover && typeof Blob !== 'undefined'
+        ? new Blob([tags.cover.bytes], { type: tags.cover.mime })
+        : null
+      return {
+        title: tags.title || '', author: tags.author || '',
+        durationSec: null, chapters: [], coverBlob,
+      }
     }
     const boxes = []
     await walkRemote(blob, 0, blob.size, 0, boxes)
@@ -233,18 +271,22 @@ export async function readAudioMetadata(blob, fallbackName = 'Unknown audiobook'
     if (!mvhd && !ilst && !chpl) return empty
 
     const parts = []
+    let coverBlob = null
     if (mvhd) parts.push(makeBox('mvhd', await readSlice(blob, mvhd.dataStart, Math.min(mvhd.size - mvhd.header, 1024))))
     const udtaParts = []
     if (ilst) {
-      // Fetch ilst children individually, skipping covr (cover art can
-      // be megabytes) and capping each text item.
+      // Fetch ilst children individually, capping each text item.
+      // covr: read only its item header + data-box header + magic
+      // bytes to locate the image, then slice it out of the Blob.
       const items = []
       let off = ilst.dataStart
       let guard = 0
       while (off + 8 <= ilst.dataEnd && guard++ < 128) {
         const item = await readBoxHeader(blob, off, ilst.dataEnd)
         if (!item) break
-        if (item.type !== 'covr' && item.size <= 65536) {
+        if (item.type === 'covr' && !coverBlob) {
+          coverBlob = await extractCovrBlob(blob, item)
+        } else if (item.type !== 'covr' && item.size <= 65536) {
           items.push(await readSlice(blob, item.start, item.size))
         }
         off += item.size
@@ -269,6 +311,7 @@ export async function readAudioMetadata(blob, fallbackName = 'Unknown audiobook'
       author: meta.author || '',
       durationSec: meta.durationSec || null,
       chapters,
+      coverBlob,
     }
   } catch {
     return empty // metadata is best-effort; playback must not depend on it
@@ -352,6 +395,8 @@ export function createPlayerEngine(opts = {}) {
   let controller = null // native controller from nativeAudio, or html shim below
   let audioEl = null
   let objectUrl = null
+  let coverObjectUrl = null // embedded cover; revoked on destroy
+  let embeddedCoverBlob = null
   let destroyed = false
   let recoveredOnce = false
   let lastSaveAt = 0
@@ -540,6 +585,15 @@ export function createPlayerEngine(opts = {}) {
       } catch { native = false }
       if (native) {
         const { createAudioController } = await import('./nativeAudio.js')
+        // Native artwork needs a data/http URL, not a blob: URL.
+        let coverDataUrl = /^(https?|data):/i.test(coverUrl || item.coverUrl || '')
+          ? (coverUrl || item.coverUrl) : ''
+        if (embeddedCoverBlob && embeddedCoverBlob.size <= 4 * 1024 * 1024) {
+          try {
+            const bytes = new Uint8Array(await embeddedCoverBlob.arrayBuffer())
+            coverDataUrl = bytesToDataUrl(bytes, embeddedCoverBlob.type || 'image/jpeg')
+          } catch { /* catalog cover / none */ }
+        }
         controller = await createAudioController({
           book: {
             id: item.id || title,
@@ -548,7 +602,7 @@ export function createPlayerEngine(opts = {}) {
             metadata: {
               title: state.title, author: state.author,
               series: item.series || '',
-              coverDataUrl: /^(https?|data):/i.test(state.coverUrl) ? state.coverUrl : '',
+              coverDataUrl,
             },
           },
           // No fileBuf: never hand nativeAudio a whole-book buffer.
@@ -626,6 +680,7 @@ export function createPlayerEngine(opts = {}) {
         controller = null
       }
       if (objectUrl) { try { URL.revokeObjectURL(objectUrl) } catch { /* ignore */ } objectUrl = null }
+      if (coverObjectUrl) { try { URL.revokeObjectURL(coverObjectUrl) } catch { /* ignore */ } coverObjectUrl = null }
       listeners.clear()
     },
   }
@@ -639,6 +694,15 @@ export function createPlayerEngine(opts = {}) {
       if (meta.durationSec) state.duration = meta.durationSec
       if (meta.title && (!item.title || item.title === item.name)) state.title = meta.title
       if (meta.author && !state.author) state.author = meta.author
+      // Cover fallback chain: embedded art first, then the
+      // catalog/Drive cover passed in, then Player's placeholder.
+      if (meta.coverBlob) {
+        embeddedCoverBlob = meta.coverBlob
+        try {
+          coverObjectUrl = URL.createObjectURL(meta.coverBlob)
+          state.coverUrl = coverObjectUrl
+        } catch { /* keep catalog cover */ }
+      }
       updateChapter()
       emit()
     } else if (Array.isArray(item.chapters)) {
