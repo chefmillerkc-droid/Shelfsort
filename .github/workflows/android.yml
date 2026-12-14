@@ -1,4 +1,4 @@
-        name: Build ShelfSort APK
+name: Build ShelfSort APK
 
 on:
   push:
