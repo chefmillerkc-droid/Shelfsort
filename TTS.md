@@ -59,46 +59,32 @@ the book cache. Deleting a voice is explicit in the picker. Sentence
 WAV clips go to `cacheDir/tts-audio/` (pruned to newest 40) — true
 cache, OS may purge.
 
-### Download is JS fetch, extract is native (2026-12-14, build #36)
+### Download + extract are native streaming (2026-12-14)
 
-Originally the plugin downloaded with `HttpURLConnection`. On
-Casey's phone (build #36) that never connected — 30s guard error —
-while the phone browser fetched the same GitHub tarball instantly,
-and the native code audited clean (manual redirects, UA, 15/20s
-timeouts, INTERNET declared, module copied by `install.mjs`). No
-smoking gun; the native stack/DNS hang was masked by the generic
-guard error. So the bytes now travel the WebView network stack,
-which is proven on that device:
+Earlier stacks failed on Casey's phone: native calls never settled
+while JS returned the thenable plugin proxy from async functions
+(fixed — `getNativePlugin` is synchronous), WebView fetch failed
+CORS, and CapacitorHttp HEAD worked (461ms) but its whole-body 64MB
+arraybuffer/base64 bridge transfer never completed in 120s
+(guard phase=connecting, 0 bytes).
 
-1. `src/lib/tts.js` `downloadVoice` fetches the tarball, streams it
-   through a reader, and writes it in bounded 3 MiB base64 chunks
-   (multiple of 3, assembled from network pieces, `bytesToBase64`
-   reused from `lib/cache.js` — no import cycle) via
-   `@capacitor/filesystem` `writeFile`/`appendFile` to
-   `Directory.Data` `tts-voices/.tmp-<voiceId>.tar.bz2`.
-   `Directory.Data` is `filesDir` on Android, so this is exactly
-   where the plugin's voice store lives. Progress events keep the
-   old shape `{voiceId, phase, receivedBytes, totalBytes, fraction}`
-   and credit the stall guard per network piece.
-2. The plugin's `installVoiceTarball({voiceId})` extracts with
-   Apache Commons Compress (neither JS nor Android ships bzip2)
-   into a staging dir, validates
-   (`.onnx`+`tokens.txt`+`espeak-ng-data/`), renames into place,
-   and always deletes the tarball. Zip-slip paths are rejected.
-3. Errors surface the real cause: fetch `TypeError` name/message,
-   HTTP status, filesystem failure, or native
-   `<exception class>: <message>`; guard stalls append the last
-   phase/byte count. Cancel aborts the fetch and deletes the
-   partial tarball (native cancel only once extract is running, so
-   no stale cancel flag poisons a retry; the plugin also clears
-   stale flags when an install starts).
-
-The legacy native `installVoice` (HttpURLConnection) remains in the
-plugin but JS deliberately never calls it: **no silent fallback** —
-falling back to the stack that hangs would mask the fetch error
-this route exists to expose. If WebView fetch is ever blocked
-(e.g. CORS on the release-asset redirect), the banner will say so
-verbatim instead of a generic "could not connect".
+1. `src/lib/tts.js` `downloadVoice` sync-obtains the plugin, adds a
+   `downloadProgress` listener, and calls
+   `installVoice({voiceId, url})`.
+2. Kotlin `VoiceInstaller.install` streams via HttpURLConnection
+   (redirects followed manually, 15s connect / 20s read-stall
+   timeouts, cancel via flag + disconnect) to
+   `filesDir/tts-voices/.tmp-<voiceId>.tar.bz2`, emitting
+   connecting/download progress (receivedBytes/totalBytes, ~5/sec),
+   then extracts with Apache Commons Compress into a staging dir,
+   validates (`.onnx`+`tokens.txt`+`espeak-ng-data/`), renames into
+   place, and always deletes the tarball. Zip-slip rejected.
+3. JS guard: 30s connecting deadline, 30s stall since receivedBytes
+   last increased (download and extract); stall errors append the
+   last phase/byte count. Cancel rejects the UI immediately and
+   calls native `cancelInstallVoice`.
+4. Native errors surface verbatim as `<exception class>: <message>`.
+   No silent fallback to CapacitorHttp whole-body or WebView fetch.
 
 ### Synthesis / playback split
 

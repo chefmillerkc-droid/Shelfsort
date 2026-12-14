@@ -24,16 +24,14 @@ import java.util.concurrent.Executors
  * JS contract (src/lib/tts.js):
  *   getInfo()                          -> {available, engine}
  *   listInstalled()                    -> {voices:[{id,sizeBytes}]}
- *   installVoiceTarball({voiceId})     -> {voiceId,sizeBytes}
- *        Extracts filesDir/tts-voices/.tmp-<voiceId>.tar.bz2, which
- *        JS fetch + Capacitor Filesystem downloaded/wrote (the
- *        native HttpURLConnection download never connected on
- *        Casey's phone, build #36). Emits 'downloadProgress' events
- *        {voiceId,phase:'extract',receivedBytes,totalBytes,fraction}
- *        and rejects "<exception class>: <message>".
  *   installVoice({voiceId,url})        -> {voiceId,sizeBytes}
- *        Legacy native download+extract. Retained, but JS never
- *        calls it — no silent fallback masking the fetch error.
+ *        Primary path: native streaming download (HttpURLConnection
+ *        to disk) + extract. Emits 'downloadProgress' events
+ *        {voiceId,phase:'connecting'|'download'|'extract',
+ *        receivedBytes,totalBytes,fraction} and rejects
+ *        "<exception class>: <message>".
+ *   installVoiceTarball({voiceId})     -> {voiceId,sizeBytes}
+ *        Extracts a pre-downloaded .tmp tarball; JS no longer uses it.
  *   deleteVoice({voiceId})             -> {}
  *   loadVoice({voiceId})               -> {voiceId,sampleRate}
  *   synthesize({text,voiceId,speed})   -> {uri,durationMs,sampleRate}
@@ -231,8 +229,8 @@ class ShelfSortTtsPlugin : Plugin() {
             )
             return
         }
-        // Drop a stale cancel from the JS download phase before
-        // queueing; a cancel from here on (queued or running) lands.
+        // Drop a stale cancel before queueing; a cancel from here
+        // on (queued or running) lands.
         VoiceInstaller.clearCancel(voiceId)
         downloadExecutor.execute {
             try {

@@ -16,16 +16,12 @@ import java.util.concurrent.CancellationException
  * the voice store:
  *   <voiceRoot>/<voiceId>/{*.onnx, tokens.txt, espeak-ng-data/...}
  *
- * Since 2026-12-14 (build #36) JS fetch downloads the tarball —
- * the native HttpURLConnection path below never connected on Casey's
- * phone while the phone browser fetched the same URL instantly, and
- * this code audited clean, so the bytes travel the WebView stack.
- * JS writes <voiceRoot>/.tmp-<voiceId>.tar.bz2 in bounded base64
- * chunks via Capacitor Filesystem (Directory.Data == filesDir), and
- * installFromTarball() only extracts: neither JS nor Android ships
- * bzip2, Apache Commons Compress provides pure-Java tar+bzip2.
- * install() (native download) is retained but JS never calls it as
- * a fallback — that would mask the real fetch error.
+ * Since 2026-12-14 install() is the primary path: native streaming
+ * download to disk + extract. Earlier JS stacks failed on device
+ * (thenable-proxy hang, WebView fetch CORS, CapacitorHttp whole-body
+ * 64MB base64 bridge transfer never completing); streaming avoids
+ * the JS bridge entirely. installFromTarball() remains for a
+ * pre-downloaded tarball; JS no longer writes one.
  *
  * Safety: extraction goes to a staging dir and is renamed into place
  * only after validation (model + tokens + espeak-ng-data present), so
@@ -34,9 +30,8 @@ import java.util.concurrent.CancellationException
  * against zip-slip. The tarball's single top-level folder
  * (vits-piper-<voice>/) is stripped.
  *
- * Progress phases: JS emits "connecting"/"download"; this object
- * emits "extract" (received = extracted bytes, total unknown = 0),
- * plus "connecting"/"download" on the retained native-download path.
+ * Progress phases: "connecting", "download" (received/total bytes,
+ * throttled ~5/sec), "extract" (received = extracted bytes).
  */
 object VoiceInstaller {
 
@@ -153,7 +148,7 @@ object VoiceInstaller {
             checkCancelled(voiceId)
             check(tarball.isFile && tarball.length() > 0) {
                 "Voice tarball missing or empty: ${tarball.absolutePath} " +
-                    "(JS download did not write it)"
+                    "(download did not write it)"
             }
             staging.deleteRecursively()
             staging.mkdirs()
@@ -187,7 +182,7 @@ object VoiceInstaller {
                 conn.connectTimeout = 15_000
                 // Stall timeout: 20s without a byte aborts. No silent
                 // retry — it doubled the "Connecting…" hang Casey saw;
-                // the JS guard deadlines at 30s and offers tap-retry.
+                // the JS guard deadlines at 30s stall and offers tap-retry.
                 conn.readTimeout = 20_000
                 conn.setRequestProperty("User-Agent", "ShelfSort-TTS")
                 conn.setRequestProperty("Accept-Encoding", "identity")
