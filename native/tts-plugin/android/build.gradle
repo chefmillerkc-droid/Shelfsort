@@ -38,7 +38,10 @@ dependencies {
     // --fetch-sherpa downloads it from the sherpa-onnx GitHub release
     // into libs/ at CI time. Contains com.k2fsa.sherpa.onnx classes
     // (OfflineTts etc.) + jniLibs (libsherpa-onnx-jni, onnxruntime).
-    implementation files('libs/sherpa-onnx.aar')
+    // compileOnly: AGP forbids direct local .aar deps in a library
+    // module (bundleDebugAar fails). install.mjs adds the AAR as an
+    // implementation dep of the app module so it packages at runtime.
+    compileOnly files('libs/sherpa-onnx.aar')
     // Pure-Java tar + bzip2 for voice bundle extraction (Android has
     // no bzip2 decoder). ~1MB.
     implementation 'org.apache.commons:commons-compress:1.26.2'

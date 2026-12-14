@@ -76,6 +76,15 @@ info(`copied plugin module -> ${moduleDir}`)
     )
     info('app/build.gradle: added implementation project(\':shelfsort-tts\')')
   }
+  if (!text.includes('sherpa-onnx.aar')) {
+    const anchor = text.match(/dependencies\s*\{\n/)
+    if (!anchor) fail('android/app/build.gradle: no dependencies block found')
+    text = text.replace(
+      anchor[0],
+      anchor[0] + "    implementation files('../shelfsort-tts/libs/sherpa-onnx.aar') // ShelfSortTts runtime AAR\n",
+    )
+    info('app/build.gradle: added sherpa-onnx AAR implementation dep')
+  }
   if (!text.includes('shelfsort-tts abiFilters')) {
     const anchor = text.match(/.*versionName.*\n/)
     if (!anchor) fail('android/app/build.gradle: no versionName line to anchor abiFilters')
