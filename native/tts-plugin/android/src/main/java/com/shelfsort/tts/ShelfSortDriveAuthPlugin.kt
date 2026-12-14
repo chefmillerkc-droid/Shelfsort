@@ -72,17 +72,27 @@ class ShelfSortDriveAuthPlugin : Plugin() {
             ActivityResultContracts.StartIntentSenderForResult()
         ) { result ->
             val call = pendingCall ?: return@registerForActivityResult
-            if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            // resultCode=0 diagnostic (build #47, Casey 2026-12-14):
+            // picker appears once for BOTH accounts, then cancelled/
+            // denied with no consent screen. The real cause (ApiException
+            // status) rides in the result Intent extras — surface it
+            // instead of masking as "cancelled". Try parsing the Intent
+            // whenever data exists, regardless of resultCode.
+            val data = result.data
+            val extrasKeys = data?.extras?.keySet()?.sorted()?.joinToString(",") ?: "none"
+            if (data == null) {
                 rejectWith(call, IllegalStateException(
-                    "Drive authorization was cancelled or denied (resultCode=${result.resultCode})"))
+                    "Drive authorization returned no data " +
+                        "(resultCode=${result.resultCode}, extras=none)"))
                 return@registerForActivityResult
             }
             try {
                 val authResult = Identity.getAuthorizationClient(activity)
-                    .getAuthorizationResultFromIntent(result.data)
+                    .getAuthorizationResultFromIntent(data)
                 resolveWith(call, authResult)
             } catch (e: Exception) {
-                rejectWith(call, e)
+                rejectWith(call, e,
+                    "resultCode=${result.resultCode}, extras=[$extrasKeys]")
             }
         }
     }
@@ -209,9 +219,10 @@ class ShelfSortDriveAuthPlugin : Plugin() {
         call.resolve(ret)
     }
 
-    private fun rejectWith(call: PluginCall, e: Exception) {
+    private fun rejectWith(call: PluginCall, e: Exception, detail: String? = null) {
         clearPending(call)
         val status = if (e is ApiException) " [statusCode=${e.statusCode}]" else ""
-        call.reject("${e.javaClass.simpleName}$status: ${e.message ?: e.toString()}")
+        val suffix = if (detail.isNullOrBlank()) "" else " ($detail)"
+        call.reject("${e.javaClass.simpleName}$status: ${e.message ?: e.toString()}$suffix")
     }
 }

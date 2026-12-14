@@ -179,12 +179,17 @@ export default function App() {
     })
   }
 
-  const signIn = async () => {
+  const signIn = async (driveFileOnly = false) => {
     if (signInRef.current) return // re-taps must not restart the deadline
     signInRef.current = true
     setBusy('Signing in to Google…'); setErr('')
     try {
-      await drive.signIn({ onStage: (label) => setBusy(label) })
+      await drive.signIn({ onStage: (label) => setBusy(label),
+        scopesOverride: driveFileOnly ? drive.DRIVE_FILE_ONLY_SCOPES : null })
+      if (driveFileOnly) {
+        setNotice('drive.file-only authorization succeeded — restricted drive.readonly consent is the blocker. Tap Sign in for the full library scopes.')
+        return
+      }
       setBusy('Indexing your Drive library…')
       const raw = await drive.indexDrive({ onProgress: ({ filesFound }) => setBusy(`Indexing your Drive library… ${filesFound} files`) })
       setCatalogItems(buildCatalog(raw))
@@ -455,7 +460,7 @@ export default function App() {
 
       {mode === 'demo' && (
         <div className="banner">Demo catalog from your Drive structure ({readable.length} books, comics &amp; audiobooks).
-          {' '}<button onClick={signIn} disabled={Boolean(busy)}>Sign in with Google</button> to download and read.</div>
+          {' '}<button onClick={() => signIn(false)} disabled={Boolean(busy)}>Sign in with Google</button> to download and read.</div>
       )}
       {busy ? <div className="banner">{busy} ({busyElapsed}s)</div> : null}
       {notice ? <div className="banner">{notice} <button onClick={() => setNotice('')}>OK</button></div> : null}
@@ -525,7 +530,8 @@ export default function App() {
           <h2>Settings</h2>
           <div className="setrow"><div><div>Google Drive</div>
             <div className="d">{mode === 'drive' ? 'Signed in — library mirrors your Drive folders.' : 'Not signed in. Browsing the demo catalog.'}</div></div>
-            {mode !== 'drive' && <button className="btn" onClick={signIn} disabled={Boolean(busy)}>Sign in</button>}
+            {mode !== 'drive' && <><button className="btn" onClick={() => signIn(false)} disabled={Boolean(busy)}>Sign in</button>
+            <button className="btn ghost" onClick={() => signIn(true)} disabled={Boolean(busy)}>Sign in (drive.file only)</button></>}
           </div>
           <div className="setrow"><div style={{ flex: 1 }}><div>Storage</div>
             <div className="d">{cacheUsage ? `${fmtSize(cacheUsage.bytes)} used · ${cachedIds.size} downloaded · ${pinnedIds.size} pinned` : 'Storage status unavailable.'}</div>

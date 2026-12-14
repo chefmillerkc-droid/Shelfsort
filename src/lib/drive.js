@@ -130,7 +130,7 @@ function loadGis() {
 // (see signInNative). Resolves { accessToken, scope }. Throws
 // DriveError with a plain explanation when unconfigured — the UI
 // shows demo mode instead.
-export async function signIn({ positionsSync = false, config = driveConfig, onStage } = {}) {
+export async function signIn({ positionsSync = false, config = driveConfig, onStage, scopesOverride = null } = {}) {
   if (isNativePlatform()) {
     if (!isNativeAuthConfigured(config)) {
       throw new DriveError(
@@ -139,7 +139,7 @@ export async function signIn({ positionsSync = false, config = driveConfig, onSt
         'com.shelfsort.app + signing SHA-1) — exact steps in GOOGLE_SETUP.md.',
       )
     }
-    return signInNative(config, onStage)
+    return signInNative(config, onStage, scopesOverride)
   }
   if (!isDriveConfigured(config)) {
     throw new DriveError(
@@ -245,6 +245,11 @@ export function nativeStageError(stage, err, config) {
 export function driveAuthScopes(config) {
   return [...config.positionsScopes]
 }
+
+// Diagnostic (build #47 resultCode=0, both accounts, no consent):
+// authorize with ONLY drive.file to isolate restricted
+// drive.readonly Testing-mode consent as the blocker.
+export const DRIVE_FILE_ONLY_SCOPES = ['https://www.googleapis.com/auth/drive.file']
 
 export function authorizationStageError(err, config) {
   return new DriveError(
@@ -369,6 +374,7 @@ export async function signInNativeAuthorizationClient(config, {
   timeoutMs = AUTHORIZATION_TIMEOUT_MS,
   userinfoTimeoutMs = USERINFO_TIMEOUT_MS,
   fetchImpl = (...args) => fetch(...args),
+  scopesOverride = null,
 } = {}) {
   let stage = 'plugin-create'
   const setStage = (next) => {
@@ -394,7 +400,7 @@ export async function signInNativeAuthorizationClient(config, {
     setStage('authorize')
     let result
     try {
-      result = await plugin.authorize({ scopes: driveAuthScopes(config) })
+      result = await plugin.authorize({ scopes: scopesOverride?.length ? [...scopesOverride] : driveAuthScopes(config) })
     } catch (err) {
       // Plugin-absent passes through unwrapped so signInNative can
       // fall back to SocialLogin; real failures name their stage.
@@ -407,7 +413,7 @@ export async function signInNativeAuthorizationClient(config, {
     }
     const granted = Array.isArray(result.grantedScopes) && result.grantedScopes.length
       ? result.grantedScopes.join(' ')
-      : config.positionsScopes.join(' ')
+      : (scopesOverride?.length ? scopesOverride : config.positionsScopes).join(' ')
     setAccessToken(accessToken, { expiresInSec: 3600, scope: granted })
     // Identity for UI display; Drive scopes don't include userinfo,
     // so this is best-effort and never blocks a working token. It is
@@ -509,7 +515,7 @@ async function signInNativeSocialLogin(config, onStage) {
 // authorize calls. Concurrent callers share the in-flight promise.
 let nativeSignInInFlight = null
 
-async function signInNative(config, onStage) {
+async function signInNative(config, onStage, scopesOverride = null) {
   if (nativeSignInInFlight) return nativeSignInInFlight
   nativeSignInInFlight = (async () => {
     // NO SocialLogin fallback: Credential Manager Step 1 failed [16]
@@ -517,7 +523,7 @@ async function signInNative(config, onStage) {
     // DriveAuth cause (Casey 2026-12-14 6:09am CT: plugin registration
     // missing from APK -> unavailable -> Step 1 [16] shown instead).
     // Surface the DriveAuth stage error verbatim.
-    return signInNativeAuthorizationClient(config, { onStage })
+    return signInNativeAuthorizationClient(config, { onStage, scopesOverride })
   })()
   try {
     return await nativeSignInInFlight

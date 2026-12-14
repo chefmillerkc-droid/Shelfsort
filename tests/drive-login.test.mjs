@@ -13,6 +13,7 @@ import {
   authorizeWithTimeout,
   isAuthorizationTimeout,
   signInNativeAuthorizationClient,
+  DRIVE_FILE_ONLY_SCOPES,
   getDriveAuthPlugin,
   USERINFO_TIMEOUT_MS,
 } from '../src/lib/drive.js'
@@ -242,4 +243,29 @@ test('DriveAuth resolution uses ActivityResultLauncher, not requestCode routing'
   assert.match(kt, /IntentSenderRequest\.Builder\(pendingIntent\.intentSender\)/)
   assert.doesNotMatch(kt, /REQUEST_AUTHORIZE|handleOnActivityResult|activity\.startIntentSenderForResult/)
   assert.doesNotMatch(kt, /requestOfflineAccess/)
+})
+
+
+test('drive.file-only diagnostic scopes override reaches authorize', async () => {
+  let seen = null
+  const result = await signInNativeAuthorizationClient(config, {
+    pluginFactory: () => ({
+      authorize: async ({ scopes }) => { seen = scopes; return { accessToken: 'tok-file', grantedScopes: scopes } },
+    }),
+    scopesOverride: DRIVE_FILE_ONLY_SCOPES,
+    timeoutMs: 1000,
+    fetchImpl: async () => ({ ok: false }),
+  })
+  assert.deepEqual(seen, ['https://www.googleapis.com/auth/drive.file'])
+  assert.equal(result.accessToken, 'tok-file')
+})
+
+test('DriveAuth callback parses result Intent regardless of resultCode', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const kt = await readFile(new URL('../native/tts-plugin/android/src/main/java/com/shelfsort/tts/ShelfSortDriveAuthPlugin.kt', import.meta.url), 'utf8')
+  assert.match(kt, /getAuthorizationResultFromIntent\(data\)/)
+  assert.match(kt, /extras=/)
+  assert.doesNotMatch(kt, /cancelled or denied \(resultCode=/)
+  const app = await readFile(new URL('../src/App.jsx', import.meta.url), 'utf8')
+  assert.match(app, /Sign in \(drive\.file only\)/)
 })
