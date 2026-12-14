@@ -94,6 +94,14 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 2>/dev/null || true
           keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1|SHA-1" || true
 
+      - name: Use Google Maven Central mirror (avoid 429 rate limits)
+        run: |
+          MIRROR="maven { url 'https://maven-central.storage-download.googleapis.com/maven2' }"
+          grep -rl 'mavenCentral()' android node_modules/@capacitor node_modules/capacitor-plugin-playlist node_modules/@capgo node_modules/@capawesome node_modules/@daniele-rolli 2>/dev/null | grep '\.gradle$' | while read f; do
+            sed -i "s|mavenCentral()|$MIRROR\n        mavenCentral()|" "$f"
+          done
+          grep -rn "storage-download" android/build.gradle | head -2
+
       - name: Build debug APK
         run: |
           cd android
