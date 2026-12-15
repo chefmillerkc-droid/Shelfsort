@@ -679,18 +679,106 @@ export const driveFetchFn = (item, onProgress) => downloadFile(item, { onProgres
 
 // Range download [start, end) as a Blob — cover extraction reads
 // zip tails / ID3 tags / moov heads without downloading whole
-// books. Drive honors Range with 206; a 200 (range ignored) is
-// sliced locally so callers still get exactly the bytes asked for.
+// books. Drive honors Range with 206. A 200 means the range was
+// ignored and the body is the whole file from byte 0: slicing that
+// locally (the old res.blob() path) silently downloads hundreds of
+// MB for a cover thumbnail. So a 200 is only accepted when the
+// whole body is small (content-length <= 2x the requested range
+// + 1 MiB slack); past that the body is cancelled unread and a
+// range-ignored error is thrown, so the cover pipeline falls back
+// to its placeholder. Either way the body is stream-read and
+// cancelled as soon as the requested bytes are in hand — never
+// buffered whole.
+export const RANGE_IGNORED_SLACK_BYTES = 1024 * 1024
+export const rangeIgnoredLimit = (rangeLength) =>
+  rangeLength * 2 + RANGE_IGNORED_SLACK_BYTES
+
+function rangeIgnoredError(detail) {
+  const err = new DriveError(
+    `Drive range request ignored (range-ignored): ${detail}; ` +
+    'refusing to download the whole file for a range read', 200)
+  err.code = 'range-ignored'
+  return err
+}
+
+async function cancelBody(res, reader) {
+  try {
+    if (reader) await reader.cancel()
+    else if (res.body?.getReader) await res.body.getReader().cancel()
+    else await res.body?.cancel?.()
+  } catch { /* cancellation is best-effort; the throw still stands */ }
+}
+
 export async function downloadRange(itemOrId, start, end, { signal } = {}) {
   const id = typeof itemOrId === 'string' ? itemOrId : itemOrId?.id
   if (!id) throw new DriveError('downloadRange: item id is required')
   const s = Math.max(0, Math.floor(start) || 0)
   const e = Math.max(s, Math.floor(end) || 0)
   if (e <= s) return new Blob([])
+  const rangeLength = e - s
   const res = await driveFetch(`${DRIVE_API}/files/${encodeURIComponent(id)}?alt=media`,
     { signal, headers: { Range: `bytes=${s}-${e - 1}` } })
-  const blob = await res.blob()
-  return res.status === 206 ? blob : blob.slice(s, e)
+  const type = res.headers.get('content-type') || ''
+  const partial = res.status === 206
+  const limit = rangeIgnoredLimit(rangeLength)
+  if (!partial) {
+    const declared = Number(res.headers.get('content-length'))
+    if (Number.isFinite(declared) && declared > limit) {
+      await cancelBody(res)
+      throw rangeIgnoredError(
+        `200 with content-length ${declared} for a ${rangeLength}-byte range ` +
+        `(limit ${limit})`)
+    }
+  }
+  if (!res.body?.getReader) {
+    // No streaming available: the content-length check above is the
+    // guard; a small 200 slices as before.
+    const blob = await res.blob()
+    if (!partial && blob.size > limit) {
+      throw rangeIgnoredError(
+        `200 with ${blob.size}-byte body for a ${rangeLength}-byte range ` +
+        `(limit ${limit})`)
+    }
+    return partial ? blob.slice(0, rangeLength) : blob.slice(s, e)
+  }
+  const reader = res.body.getReader()
+  const chunks = []
+  let collected = 0
+  let offset = 0 // body offset of the next chunk (0-based even on 200)
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const chunkStart = offset
+      offset += value.byteLength
+      // Bytes of this chunk that fall in the wanted window. On a
+      // 206 the body IS the window; on a 200 it starts at byte 0,
+      // so the prefix before s is discarded as it streams past.
+      const from = partial ? 0 : Math.max(0, s - chunkStart)
+      const to = partial
+        ? Math.min(value.byteLength, rangeLength - collected)
+        : Math.min(value.byteLength, e - chunkStart)
+      if (to > from) {
+        chunks.push(value.subarray(from, to))
+        collected += to - from
+      }
+      if (collected >= rangeLength) {
+        await cancelBody(res, reader)
+        break
+      }
+      // Unknown-length 200 (no content-length to pre-check): cap
+      // the bytes streamed past us at the same limit, so a chunked
+      // whole-file body cannot slip the guard.
+      if (!partial && offset > limit) {
+        await cancelBody(res, reader)
+        throw rangeIgnoredError(
+          `200 streamed past ${limit} bytes for a ${rangeLength}-byte range`)
+      }
+    }
+  } finally {
+    try { reader.releaseLock() } catch { /* already cancelled */ }
+  }
+  return new Blob(chunks, { type })
 }
 export const driveRangeFetch = (item, start, end) => downloadRange(item, start, end)
 

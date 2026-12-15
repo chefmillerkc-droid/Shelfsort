@@ -17,6 +17,9 @@ import {
   getDriveAuthPlugin,
   getSigningInfo,
   USERINFO_TIMEOUT_MS,
+  downloadRange,
+  setAccessToken,
+  rangeIgnoredLimit,
 } from '../src/lib/drive.js'
 
 const config = {
@@ -297,4 +300,110 @@ test('signingInfo diagnostic: native SHA-1 + Settings UI + JS passthrough', asyn
     signingInfo: async () => ({ packageName: 'com.shelfsort.app', sha1: '40:07:AA' }),
   }))
   assert.deepEqual(info, { packageName: 'com.shelfsort.app', sha1: '40:07:AA' })
+})
+
+// --- downloadRange: range-ignored (200) guard -----------------------
+// A 200 to a Range request is the whole file from byte 0. Cover
+// extraction must never blob() that: huge 200s are cancelled unread
+// and throw range-ignored (cover pipeline -> placeholder); small
+// 200s slice; everything stream-reads only the needed bytes.
+
+function streamResponse(chunks, { status = 200, headers = {} } = {}) {
+  const state = { pulls: 0, cancelled: false }
+  let i = 0
+  const body = new ReadableStream({
+    pull(controller) {
+      state.pulls++
+      if (i < chunks.length) controller.enqueue(chunks[i++])
+      else controller.close()
+    },
+    cancel() { state.cancelled = true },
+  })
+  return { res: new Response(body, { status, headers }), state }
+}
+
+async function withMockFetch(res, fn) {
+  const realFetch = globalThis.fetch
+  const seen = []
+  globalThis.fetch = async (url, opts) => { seen.push({ url, opts }); return res }
+  setAccessToken('tok-range-test')
+  try { return await fn(seen) } finally {
+    globalThis.fetch = realFetch
+    setAccessToken(null)
+  }
+}
+
+test('downloadRange: huge 200 (range ignored) cancels unread, throws range-ignored', async () => {
+  const rangeLength = 64 * 1024
+  const { res, state } = streamResponse(
+    [new Uint8Array(1024), new Uint8Array(1024)],
+    { status: 200, headers: { 'content-length': String(300 * 1024 * 1024) } })
+  await withMockFetch(res, async (seen) => {
+    await assert.rejects(
+      () => downloadRange('file1', 100 * 1024 * 1024, 100 * 1024 * 1024 + rangeLength),
+      (err) => err.code === 'range-ignored' && /range-ignored/.test(err.message),
+    )
+    assert.equal(seen[0].opts.headers.Range,
+      `bytes=${100 * 1024 * 1024}-${100 * 1024 * 1024 + rangeLength - 1}`)
+  })
+  assert.equal(state.cancelled, true)
+  assert.ok(state.pulls <= 1, `body read before cancel: pulls=${state.pulls}`)
+})
+
+test('downloadRange: 200 at exactly the limit slices; one byte over throws', async () => {
+  const limit = rangeIgnoredLimit(4)
+  const body = new TextEncoder().encode('0123456789')
+  const ok = streamResponse([body],
+    { status: 200, headers: { 'content-length': String(limit) } })
+  await withMockFetch(ok.res, async () => {
+    assert.equal(await (await downloadRange('f', 2, 6)).text(), '2345')
+  })
+  const over = streamResponse([body],
+    { status: 200, headers: { 'content-length': String(limit + 1) } })
+  await withMockFetch(over.res, async () => {
+    await assert.rejects(() => downloadRange('f', 2, 6),
+      (err) => err.code === 'range-ignored')
+  })
+  assert.equal(over.state.cancelled, true)
+})
+
+test('downloadRange: small 200 stream-slices and cancels before the tail', async () => {
+  const chunks = Array.from({ length: 10 }, (_, c) =>
+    Uint8Array.from({ length: 10 }, (_, i) => c * 10 + i))
+  const { res, state } = streamResponse(chunks,
+    { status: 200, headers: { 'content-length': '100' } })
+  await withMockFetch(res, async () => {
+    const blob = await downloadRange('f', 25, 35)
+    assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())],
+      [25, 26, 27, 28, 29, 30, 31, 32, 33, 34])
+  })
+  assert.equal(state.cancelled, true)
+  assert.ok(state.pulls < chunks.length,
+    `streamed the whole body: pulls=${state.pulls}`)
+})
+
+test('downloadRange: 206 stream-reads exactly the range, truncates extra', async () => {
+  const enc = new TextEncoder()
+  const { res, state } = streamResponse(
+    [enc.encode('abcd'), enc.encode('efgh'), enc.encode('ijkl')],
+    { status: 206, headers: { 'content-length': '12' } })
+  await withMockFetch(res, async () => {
+    assert.equal(await (await downloadRange('f', 500, 506)).text(), 'abcdef')
+  })
+  assert.equal(state.cancelled, true)
+})
+
+test('downloadRange: unknown-length 200 is capped while streaming', async () => {
+  const mib = 1024 * 1024
+  const { res, state } = streamResponse(
+    [new Uint8Array(mib), new Uint8Array(mib), new Uint8Array(mib),
+     new Uint8Array(mib)],
+    { status: 200 }) // no content-length to pre-check
+  await withMockFetch(res, async () => {
+    await assert.rejects(
+      () => downloadRange('f', 3 * mib, 3 * mib + 16),
+      (err) => err.code === 'range-ignored',
+    )
+  })
+  assert.equal(state.cancelled, true)
 })
