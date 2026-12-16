@@ -1,4 +1,4 @@
-name: Build ShelfSort APK
+naname: Build ShelfSort APK
 
 on:
   push:
@@ -120,8 +120,46 @@ jobs:
           # even with identical signing. Run number guarantees growth.
           sed -i "s/versionCode [0-9]*/versionCode $((1000 + ${{ github.run_number }}))/" app/build.gradle
           grep versionCode app/build.gradle
+          # Force Gradle to sign with the restored keystore. Without an
+          # explicit signingConfig, AGP looks for the debug keystore under
+          # ANDROID_USER_HOME, which on GitHub runners is NOT ~/.android —
+          # build #61 verified the restored key (40:07) but Gradle minted
+          # and used a different one (D6:46), breaking Drive sign-in.
+          python3 - <<'PYEOF'
+          import os
+          path = 'app/build.gradle'
+          src = open(path).read()
+          ks = os.path.expanduser('~/.android/debug.keystore')
+          block = (
+              "    signingConfigs {\n"
+              "        debug {\n"
+              f"            storeFile file('{ks}')\n"
+              "            storePassword 'android'\n"
+              "            keyAlias 'androiddebugkey'\n"
+              "            keyPassword 'android'\n"
+              "        }\n"
+              "    }\n"
+          )
+          assert 'signingConfigs' not in src, 'signingConfigs already present'
+          src = src.replace('    buildTypes {', block + '    buildTypes {', 1)
+          open(path, 'w').write(src)
+          print('explicit debug signingConfig injected:', ks)
+          PYEOF
+          grep -A 7 signingConfigs app/build.gradle
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
+          # Verify the APK itself carries the expected certificate —
+          # checking the keystore alone was not enough (build #61).
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          echo "apksigner: $APKSIGNER"
+          APK_SHA1=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -i "SHA-1 digest" | head -1 | sed 's/.*: //' | tr -d ' \r' | tr 'a-f' 'A-F' | sed 's/../&:/g;s/:$//')
+          echo "APK signing SHA-1: $APK_SHA1"
+          EXPECTED="40:07:9A:88:2F:35:13:38:D2:3A:5D:AE:33:9F:B3:C4:0B:9E:A8:C3"
+          if [ "$APK_SHA1" != "$EXPECTED" ]; then
+            echo "::error::APK signed with $APK_SHA1, expected $EXPECTED — refusing to upload"
+            exit 1
+          fi
+          echo "APK certificate verified: $APK_SHA1"
 
       - name: Name APK ShelfSort.APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk ShelfSort.APK
@@ -132,3 +170,4 @@ jobs:
           name: ShelfSort.APK
           path: ShelfSort.APK
           retention-days: 30
+          
