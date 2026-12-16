@@ -40,7 +40,7 @@ export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 const env = (typeof import.meta !== 'undefined' && import.meta.env) || {}
 
 export const driveConfig = {
-  // Web OAuth client ID (…apps.googleusercontent.com). Empty = demo mode.
+  // Web OAuth client ID (…apps.googleusercontent.com). Empty = sign-in unconfigured.
   clientId: env.VITE_GOOGLE_CLIENT_ID || '',
   // Android OAuth client ID, recorded for setup detection only.
   androidClientId: env.VITE_GOOGLE_ANDROID_CLIENT_ID || '',

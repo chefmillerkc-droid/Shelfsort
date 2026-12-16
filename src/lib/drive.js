@@ -129,7 +129,7 @@ function loadGis() {
 // Native signs in two-step: account first, then both Drive scopes
 // (see signInNative). Resolves { accessToken, scope }. Throws
 // DriveError with a plain explanation when unconfigured — the UI
-// shows demo mode instead.
+// shows the error instead.
 export async function signIn({ positionsSync = false, config = driveConfig, onStage, scopesOverride = null } = {}) {
   if (isNativePlatform()) {
     if (!isNativeAuthConfigured(config)) {
@@ -144,7 +144,7 @@ export async function signIn({ positionsSync = false, config = driveConfig, onSt
   if (!isDriveConfigured(config)) {
     throw new DriveError(
       'Google sign-in not configured: set VITE_GOOGLE_CLIENT_ID ' +
-      '(see GOOGLE_SETUP.md and .env.example). Demo mode needs no sign-in.',
+      '(see GOOGLE_SETUP.md and .env.example).',
     )
   }
   await loadGis()

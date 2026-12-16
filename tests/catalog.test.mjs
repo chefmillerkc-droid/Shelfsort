@@ -1,5 +1,5 @@
 // Catalog tests: normalization, shelf tree, search, cover matching,
-// read-along pairing — fixture + the real demo catalog (1394 items).
+// read-along pairing — fixture + optional real catalog fixture.
 // Run: node --test tests/catalog.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -163,16 +163,16 @@ test('attachCovers/attachReadAlong do not mutate inputs', () => {
   assert.equal(out[0].coverId, null)
 })
 
-// --- Real demo catalog ----------------------------------------------
+// --- Real catalog fixture (optional, not in repo) ----------------------------------------------
 import { existsSync } from 'node:fs'
 const realPath = process.env.SHELFSORT_REAL_CATALOG
-const demo = realPath && existsSync(realPath)
+const realCatalog = realPath && existsSync(realPath)
   ? JSON.parse(readFileSync(realPath, 'utf8'))
-  : JSON.parse(readFileSync(new URL('../public/demo-catalog.json', import.meta.url), 'utf8'))
-const hasReal = demo.items.length > 100
+  : { items: [] }
+const hasReal = realCatalog.items.length > 100
 
-test('demo catalog: 1394 items, shelf counts mirror Drive', (t) => { if (!hasReal) return t.skip('real catalog not in repo (privacy); set SHELFSORT_REAL_CATALOG')
-  const items = buildCatalog(demo)
+test('real catalog: 1394 items, shelf counts mirror Drive', (t) => { if (!hasReal) return t.skip('real catalog not in repo (privacy); set SHELFSORT_REAL_CATALOG')
+  const items = buildCatalog(realCatalog)
   assert.equal(items.length, 1394)
   const byShelf = {}
   for (const i of items) byShelf[i.shelf] = (byShelf[i.shelf] || 0) + 1
@@ -190,8 +190,8 @@ test('demo catalog: 1394 items, shelf counts mirror Drive', (t) => { if (!hasRea
     ['Books', 'Comics', 'Audiobooks', 'TTRPG Source Books', 'WOD', 'Book Covers'])
 })
 
-test('demo catalog: formats incl. extension-less EPUBs', (t) => { if (!hasReal) return t.skip('real catalog not in repo (privacy); set SHELFSORT_REAL_CATALOG')
-  const items = buildCatalog(demo)
+test('real catalog: formats incl. extension-less EPUBs', (t) => { if (!hasReal) return t.skip('real catalog not in repo (privacy); set SHELFSORT_REAL_CATALOG')
+  const items = buildCatalog(realCatalog)
   const byFormat = {}
   for (const i of items) byFormat[i.format] = (byFormat[i.format] || 0) + 1
   assert.equal(byFormat.epub, 427) // 419 .epub + 8 extension-less
@@ -202,8 +202,8 @@ test('demo catalog: formats incl. extension-less EPUBs', (t) => { if (!hasReal) 
   assert.equal(dcc.title, 'Dungeon Crawler Carl')
 })
 
-test('demo catalog: real covers and read-along pairs found', (t) => { if (!hasReal) return t.skip('real catalog not in repo (privacy); set SHELFSORT_REAL_CATALOG')
-  const items = buildCatalog(demo)
+test('real catalog: real covers and read-along pairs found', (t) => { if (!hasReal) return t.skip('real catalog not in repo (privacy); set SHELFSORT_REAL_CATALOG')
+  const items = buildCatalog(realCatalog)
   // 127 items get a cover from Book Covers; most of the 381 cover files
   // belong to books inside ZIP archives, not individual Drive files,
   // so a low match count is the honest result, not a bug.

@@ -7,7 +7,7 @@ import ComicReader from './components/ComicReader.jsx'
 import PdfReader from './components/PdfReader.jsx'
 import Player from './components/Player.jsx'
 import ReadAlongBar from './components/ReadAlongBar.jsx'
-import { loadDemoCatalog, buildCatalog, buildShelfTree, searchItems, findReadAlongFor, sortItems } from './lib/catalogDrive.js'
+import { buildCatalog, buildShelfTree, searchItems, findReadAlongFor, sortItems } from './lib/catalogDrive.js'
 import { createCoverQueue, extractCoverBlob, extractedCoverId, EXTRACTABLE_FORMATS } from './lib/covers.js'
 import * as drive from './lib/drive.js'
 import * as cache from './lib/cache.js'
@@ -129,7 +129,7 @@ export default function App() {
     const localIds = new Set(localItems.map((i) => i.id))
     return [...localItems, ...catalogItems.filter((i) => !localIds.has(i.id))]
   }, [localItems, catalogItems])
-  const [mode, setMode] = useState('loading') // loading|demo|drive|error
+  const [mode, setMode] = useState('signedout') // signedout|drive
   const [err, setErr] = useState('')
   const [nav, setNav] = useState('home') // home|library|shelves|settings
   const [tab, setTab] = useState('Books')
@@ -176,11 +176,7 @@ export default function App() {
 
   useEffect(() => {
     (async () => {
-      try {
-        setCatalogItems(await loadDemoCatalog())
-        setMode('demo')
-      } catch (e) { setErr(String(e.message || e)); setMode('error') }
-      refreshCache()
+refreshCache()
       // Android Auto: fold car-written positions back in (newer wins).
       try {
         const car = await fetchCarPositions()
@@ -326,7 +322,7 @@ export default function App() {
   async function loadBlob(item) {
     const isLocal = item.source === 'local'
     if (!isLocal && mode !== 'drive' && !cachedIds.has(item.id)) {
-      throw new Error('Demo catalog: sign in with Google to download and open this from your Drive.')
+      throw new Error('Sign in with Google to download and open this from your Drive.')
     }
     setBusy(isLocal ? `Opening ${item.title}…` : `Downloading ${item.title}…`)
     try {
@@ -548,16 +544,11 @@ export default function App() {
         )}
       </div>
 
-      {mode === 'demo' && (
-        <div className="banner">Demo catalog from your Drive structure ({readable.length} books, comics &amp; audiobooks).
-          {' '}<button onClick={() => signIn(false)} disabled={Boolean(busy)}>Sign in with Google</button> to download and read.</div>
-      )}
       {busy ? <div className="banner">{busy} ({busyElapsed}s)</div> : null}
       {notice ? <div className="banner">{notice} <button onClick={() => setNotice('')}>OK</button></div> : null}
       {err ? <div className="banner err">{err}</div> : null}
-      {mode === 'loading' ? <div className="spinner" /> : null}
 
-      {nav === 'home' && mode !== 'loading' && (
+      {nav === 'home' && (
         <>
           {continueItems.length > 0 && (
             <>
@@ -573,7 +564,14 @@ export default function App() {
               </div>
             </>
           )}
-          <div className="section"><h2>{continueItems.length ? 'Your shelves' : 'Start with a shelf'}</h2></div>
+          {mode !== 'drive' && (
+            <div className="empty">
+              <p>Sign in with Google to see your Drive library here.</p>
+              <button className="btn" onClick={() => signIn(false)} disabled={Boolean(busy)}>Sign in with Google</button>
+              <p>Local imports work without signing in — add them in Settings.</p>
+            </div>
+          )}
+          {tabs.length > 0 && <div className="section"><h2>{continueItems.length ? 'Your shelves' : 'Start with a shelf'}</h2></div>}
           {tabs.map((t) => {
             const first = readable.find((i) => i.shelf === t)
             return (
@@ -587,7 +585,7 @@ export default function App() {
         </>
       )}
 
-      {(nav === 'library' || nav === 'shelves') && mode !== 'loading' && (
+      {(nav === 'library' || nav === 'shelves') && (
         <>
           {folder && !query && (
             <div className="backrow">
@@ -619,7 +617,7 @@ export default function App() {
         <div className="section">
           <h2>Settings</h2>
           <div className="setrow"><div style={{ flex: 1 }}><div>Google Drive</div>
-            <div className="d">{mode === 'drive' ? 'Signed in — library mirrors your Drive folders.' : 'Not signed in. Browsing the demo catalog.'}</div>
+            <div className="d">{mode === 'drive' ? 'Signed in — library mirrors your Drive folders.' : 'Not signed in.'}</div>
             <button className="btn ghost" style={{ marginTop: 6 }} onClick={showSigningInfo}>Show signing info</button>
             {signing && (signing.error ? (
               <div className="d" style={{ marginTop: 6, fontFamily: 'monospace', wordBreak: 'break-word' }}>{signing.error}</div>

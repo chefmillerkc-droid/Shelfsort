@@ -1,4 +1,4 @@
-// Catalog layer: normalize raw Drive / demo items into the item model,
+// Catalog layer: normalize raw Drive items into the item model,
 // build the shelf tree that mirrors Drive folders, search, match covers
 // from the "Book Covers" folder, and pair EPUB <-> M4B for read-along.
 //
@@ -98,7 +98,7 @@ export function detectFormat(name, mimeType = '', shelf = '') {
 }
 
 // Raw item: { id, name, size, mimeType, path, author? } from Drive
-// indexing or public/demo-catalog.json. Path uses '/' separators and
+// indexing. Path uses '/' separators and
 // starts with the shelf folder.
 export function normalizeItem(raw) {
   const path = String(raw?.path || raw?.name || '').replace(/^\/+/, '')
@@ -123,7 +123,7 @@ export function normalizeItem(raw) {
   }
 }
 
-// Accepts an array of raw items or the demo-catalog { items: [...] }.
+// Accepts an array of raw items or an { items: [...] } wrapper.
 export function normalizeItems(raw) {
   const list = Array.isArray(raw) ? raw : raw?.items || []
   return list.map(normalizeItem)
@@ -472,14 +472,3 @@ export function buildCatalog(rawItems) {
   return attachReadAlong(attachCovers(groupAudiobooks(normalizeItems(rawItems))))
 }
 
-// Demo mode: real Drive metadata (1394 items) bundled at
-// public/demo-catalog.json. Metadata only — opening an item in demo
-// mode cannot fetch bytes until Casey signs in.
-export async function loadDemoCatalog(fetchFn, url) {
-  const doFetch = fetchFn || globalThis.fetch
-  if (!doFetch) throw new Error('loadDemoCatalog: no fetch available')
-  const base = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || './'
-  const res = await doFetch(url || `${base}demo-catalog.json`)
-  if (!res.ok) throw new Error(`loadDemoCatalog: HTTP ${res.status} loading demo catalog`)
-  return buildCatalog(await res.json())
-}
