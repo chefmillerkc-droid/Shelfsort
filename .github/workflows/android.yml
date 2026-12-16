@@ -82,24 +82,27 @@ jobs:
           npm install @capacitor/assets
           npx @capacitor/assets generate --android
 
-      - name: Restore stable signing keystore (optional secret)
+      - name: Restore stable signing keystore (required for update-in-place)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            mkdir -p ~/.android
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
-            echo "stable keystore restored"
-          else
-            echo "no stable keystore secret — debug SHA-1 will differ per build (see GOOGLE_SETUP.md)"
+          # Update-in-place installs require the SAME signing key every build.
+          # Fail loudly instead of silently minting a fresh debug key, which
+          # would force a delete/reinstall and wipe app data.
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing or empty — refusing to build with a throwaway key"
+            exit 1
           fi
-
-      - name: Print debug keystore SHA-1 (for Google OAuth Android client)
-        run: |
-          keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android \
-            -alias androiddebugkey -keypass android -dname "CN=Android Debug,O=Android,C=US" \
-            -keyalg RSA -keysize 2048 -validity 10000 2>/dev/null || true
-          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1|SHA-1" || true
+          mkdir -p ~/.android
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
+          EXPECTED="40:07:9A:88:2F:35:13:38:D2:3A:5D:AE:33:9F:B3:C4:0B:9E:A8:C3"
+          ACTUAL=$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA-1:" | head -1 | sed 's/.*: //' | tr -d ' \r')
+          echo "Signing SHA-1: $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::Signing fingerprint $ACTUAL does not match expected $EXPECTED — update-in-place would break"
+            exit 1
+          fi
+          echo "stable keystore restored and fingerprint verified"
 
       - name: Use Google Maven Central mirror (avoid 429 rate limits)
         run: |
@@ -120,10 +123,12 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
+      - name: Name APK ShelfSort.APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk ShelfSort.APK
+
       - name: Upload APK
         uses: actions/upload-artifact@v6
         with:
-          name: shelfsort-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: ShelfSort.APK
+          path: ShelfSort.APK
           retention-days: 30
-          
