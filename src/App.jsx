@@ -19,6 +19,9 @@ import {
 import {
   runNetworkProbes, loadCapacitorHttp, formatProbeReport,
 } from './lib/networkDiag.js'
+import {
+  publishCarCatalog, fetchCarPositions, mergeCarPositions, stopCarPlayback,
+} from './lib/androidAuto.js'
 
 const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : 'dev'
 const POS_KEY = 'shelfsort-positions-v1'
@@ -178,8 +181,32 @@ export default function App() {
         setMode('demo')
       } catch (e) { setErr(String(e.message || e)); setMode('error') }
       refreshCache()
+      // Android Auto: fold car-written positions back in (newer wins).
+      try {
+        const car = await fetchCarPositions()
+        if (car && Object.keys(car).length) {
+          setPositions((prev) => {
+            const merged = mergeCarPositions(prev, car)
+            if (merged !== prev) {
+              try { localStorage.setItem(POS_KEY, JSON.stringify(merged)) } catch { /* full */ }
+            }
+            return merged
+          })
+        }
+      } catch { /* car positions are best-effort */ }
     })()
   }, [])
+
+  // Android Auto: publish downloaded-audiobook snapshot for the car
+  // whenever library/cache/positions change. Native persists it, so
+  // the car browses/plays with the WebView not running. Debounced;
+  // publishCarCatalog itself skips unchanged snapshots.
+  useEffect(() => {
+    const id = setTimeout(() => {
+      publishCarCatalog(items, positions, cachedIds).catch(() => {})
+    }, 1500)
+    return () => clearTimeout(id)
+  }, [items, positions, cachedIds])
 
   const savePosition = (id, pos) => {
     setPositions((prev) => {
@@ -320,6 +347,7 @@ export default function App() {
   // ReadAlongBar. Toggling off unmounts the bar, stopping audio.
   async function toggleReadAlong(pair) {
     if (readAlong) { setReadAlong(null); return }
+    stopCarPlayback() // car player must not double-play vs in-app
     setErr('')
     try {
       const blob = await loadBlob(pair)
@@ -334,6 +362,7 @@ export default function App() {
       try { blob = await loadBlob(item) }
       catch (e) { setErr(String(e.message || e)); return }
     }
+    if (['m4b', 'm4a', 'mp3'].includes(item.format)) stopCarPlayback()
     const kind = item.format === 'epub' ? 'epub'
       : ['cbz', 'cbr'].includes(item.format) ? 'comic'
       : item.format === 'pdf' ? 'pdf' : 'audio'

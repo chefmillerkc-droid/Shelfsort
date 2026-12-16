@@ -55,4 +55,8 @@ dependencies {
     // resolution (version matches Capacitor 8.7.1 variables.gradle;
     // capacitor-android declares it implementation, not api).
     implementation 'androidx.activity:activity:1.11.0'
+    // Android Auto MediaLibraryService + ExoPlayer. Version matches
+    // capacitor-plugin-playlist's media3 so Gradle dedupes to one copy.
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-session:1.11.1'
 }

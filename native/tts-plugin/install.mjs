@@ -157,6 +157,29 @@ info(`copied plugin module -> ${moduleDir}`)
     writeFileSync(mainPath, text2)
     info(`MainActivity: registered ShelfSortDriveAuthPlugin (${mainPath})`)
   }
+  // ShelfSortAuto (Android Auto bridge, same module). Separate
+  // idempotent patch, same pattern as DriveAuth above. NOTE:
+  // scripts/patch-main-activity.mjs rewrites MainActivity wholesale
+  // in CI, so the registration must exist THERE too — patching only
+  // here is how DriveAuth vanished from early APKs (2026-12-14).
+  let text3 = readFileSync(mainPath, 'utf8')
+  if (!text3.includes('ShelfSortAutoPlugin')) {
+    if (!text3.includes('import com.shelfsort.tts.ShelfSortAutoPlugin;')) {
+      text3 = text3.replace(
+        /(import com\.shelfsort\.tts\.ShelfSortDriveAuthPlugin;\n)/,
+        '$1import com.shelfsort.tts.ShelfSortAutoPlugin;\n',
+      )
+    }
+    text3 = text3.replace(
+      /(registerPlugin\(ShelfSortDriveAuthPlugin\.class\);\n)/,
+      '$1        registerPlugin(ShelfSortAutoPlugin.class);\n',
+    )
+    if (!text3.includes('registerPlugin(ShelfSortAutoPlugin.class)')) {
+      fail(`could not patch ${mainPath} — register ShelfSortAutoPlugin manually`)
+    }
+    writeFileSync(mainPath, text3)
+    info(`MainActivity: registered ShelfSortAutoPlugin (${mainPath})`)
+  }
 }
 
 // 6. sherpa-onnx AAR.
@@ -215,7 +238,7 @@ if (fetchSherpa || process.env.SHERPA_AAR_URL) {
   )
 }
 
-// final registration check: both plugins must be registered
+// final registration check: all plugins must be registered
 {
   const javaRoot = join(androidDir, 'app', 'src', 'main', 'java')
   const findMain = (dir) => {
@@ -228,11 +251,11 @@ if (fetchSherpa || process.env.SHERPA_AAR_URL) {
   }
   const mainPath = findMain(javaRoot)
   const text = mainPath ? readFileSync(mainPath, 'utf8') : ''
-  for (const cls of ['ShelfSortTtsPlugin', 'ShelfSortDriveAuthPlugin']) {
+  for (const cls of ['ShelfSortTtsPlugin', 'ShelfSortDriveAuthPlugin', 'ShelfSortAutoPlugin']) {
     if (!text.includes(`registerPlugin(${cls}.class)`)) {
       fail(`${cls} not registered in MainActivity after install`)
     }
   }
-  info('MainActivity: ShelfSortTtsPlugin + ShelfSortDriveAuthPlugin registered')
+  info('MainActivity: ShelfSortTtsPlugin + ShelfSortDriveAuthPlugin + ShelfSortAutoPlugin registered')
 }
 info('done. Next: cd android && ./gradlew assembleDebug')

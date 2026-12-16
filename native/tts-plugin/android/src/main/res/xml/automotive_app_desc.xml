@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto media app declaration. Referenced from the merged
+     manifest meta-data com.google.android.gms.car.application. -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

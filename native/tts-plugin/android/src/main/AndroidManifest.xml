@@ -22,5 +22,21 @@
             android:name="com.shelfsort.tts.TtsPlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <!-- Android Auto (audiobooks only): media3 MediaLibraryService.
+             Exported so Android Auto / media controllers can bind;
+             both intent actions are required (media3 session +
+             legacy MediaBrowserService for older car hosts). -->
+        <service
+            android:name="com.shelfsort.tts.ShelfSortAutoService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
     </application>
 </manifest>
