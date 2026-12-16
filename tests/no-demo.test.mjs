@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 
 test('no demo catalog: clean signed-out state, no demo books/banner', () => {
   const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8')
@@ -10,5 +10,7 @@ test('no demo catalog: clean signed-out state, no demo books/banner', () => {
   assert.ok(app.includes('Local imports work without signing in'))
   const catalog = readFileSync(new URL('../src/lib/catalogDrive.js', import.meta.url), 'utf8')
   assert.ok(!catalog.includes('loadDemoCatalog'))
-  assert.equal(existsSync(new URL('../public/demo-catalog.json', import.meta.url)), false)
+  // public/demo-catalog.json may still exist in the repo (snapshot push cannot
+  // delete remote files); what matters is nothing loads or bundles it.
+  assert.ok(!/demo-catalog/.test(app + catalog), 'demo catalog must not be loaded')
 })
