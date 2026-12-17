@@ -10,6 +10,7 @@ import ReadAlongBar from './components/ReadAlongBar.jsx'
 import { buildCatalog, buildShelfTree, searchItems, findReadAlongFor, sortItems } from './lib/catalogDrive.js'
 import { createCoverQueue, extractCoverBlob, extractedCoverId, EXTRACTABLE_FORMATS } from './lib/covers.js'
 import * as drive from './lib/drive.js'
+import { loadCatalog, saveCatalog, wasSignedIn, setWasSignedIn } from './lib/catalogStore.js'
 import * as cache from './lib/cache.js'
 import {
   LOCAL_ACCEPT, formatForFile, localCoverId, makeLocalItem,
@@ -122,7 +123,7 @@ function Cover({ item, square, cached, pinned, coverItem, canFetchCover }) {
 }
 
 export default function App() {
-  const [catalogItems, setCatalogItems] = useState([])
+  const [catalogItems, setCatalogItems] = useState(() => loadCatalog())
   const [localItems, setLocalItems] = useState(() => loadLocalItems())
   const [notice, setNotice] = useState('')
   const items = useMemo(() => {
@@ -177,6 +178,9 @@ export default function App() {
   useEffect(() => {
     (async () => {
 refreshCache()
+      // Cold start: token was memory-only, so re-authorize silently
+      // if Casey signed in before (grant resolves without UI).
+      if (wasSignedIn()) signIn(false, true)
       // Android Auto: fold car-written positions back in (newer wins).
       try {
         const car = await fetchCarPositions()
@@ -213,10 +217,10 @@ refreshCache()
     })
   }
 
-  const signIn = async (driveFileOnly = false) => {
+  const signIn = async (driveFileOnly = false, auto = false) => {
     if (signInRef.current) return // re-taps must not restart the deadline
     signInRef.current = true
-    setBusy('Signing in to Google…'); setErr('')
+    setBusy(auto ? 'Reconnecting to Google Drive…' : 'Signing in to Google…'); setErr('')
     try {
       await drive.signIn({ onStage: (label) => setBusy(label),
         scopesOverride: driveFileOnly ? drive.DRIVE_FILE_ONLY_SCOPES : null })
@@ -226,10 +230,16 @@ refreshCache()
       }
       setBusy('Indexing your Drive library…')
       const raw = await drive.indexDrive({ onProgress: ({ filesFound }) => setBusy(`Indexing your Drive library… ${filesFound} files`) })
-      setCatalogItems(buildCatalog(raw))
+      const catalog = buildCatalog(raw)
+      setCatalogItems(catalog)
+      saveCatalog(catalog)
+      setWasSignedIn(true)
       setMode('drive'); setFolder(null)
       try { const p = await drive.readPositions(); if (p?.positions) setPositions((prev) => drive.mergePositions(p.positions, prev)) } catch { /* local only */ }
-    } catch (e) { setErr(String(e.message || e)) } finally { signInRef.current = false; setBusy('') }
+    } catch (e) {
+      if (auto) setNotice('Could not reconnect to Drive automatically — your library below is from last time. Tap Sign in to refresh it.')
+      else setErr(String(e.message || e))
+    } finally { signInRef.current = false; setBusy('') }
   }
 
   // Signing diagnostic (Settings, under Google Drive): installed
@@ -564,7 +574,7 @@ refreshCache()
               </div>
             </>
           )}
-          {mode !== 'drive' && (
+          {mode !== 'drive' && catalogItems.length === 0 && (
             <div className="empty">
               <p>Sign in with Google to see your Drive library here.</p>
               <button className="btn" onClick={() => signIn(false)} disabled={Boolean(busy)}>Sign in with Google</button>
