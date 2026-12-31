@@ -47,12 +47,20 @@ export default function PdfReader({ item, blob, initialPage = 0, onPosition, onC
   const [chrome, setChrome] = useState(true)
   const [renderedPage, setRenderedPage] = useState(-1)
   const [resizeTick, setResizeTick] = useState(0)
+  const [landscape, setLandscape] = useState(() => window.innerWidth > window.innerHeight)
 
   const docRef = useRef(null)
   const canvasRef = useRef(null)
+  const canvas2Ref = useRef(null)
   const pageRef = useRef(0)
   pageRef.current = page
   const genRef = useRef(0)
+  // Two-page spread in landscape: cover alone, then pairs (1-2, 3-4...).
+  const spread = landscape && pageCount > 1
+  const spreadRef = useRef(false)
+  spreadRef.current = spread
+  const leftPage = spread ? (page === 0 ? 0 : page % 2 === 1 ? page : page - 1) : page
+  const rightPage = spread && leftPage > 0 && leftPage + 1 < pageCount ? leftPage + 1 : -1
 
   // Open the document once per file; destroy it on unmount/change so
   // pdf.js frees its worker-side page cache.
@@ -102,8 +110,8 @@ export default function PdfReader({ item, blob, initialPage = 0, onPosition, onC
   }, [pageCount])
 
   const { transform, handlers, stageRef } = useZoomPan({
-    onNext: () => goTo(pageRef.current + 1, { haptic: true }),
-    onPrev: () => goTo(pageRef.current - 1, { haptic: true }),
+    onNext: () => goTo(pageRef.current + (spreadRef.current && pageRef.current > 0 ? 2 : 1), { haptic: true }),
+    onPrev: () => goTo(pageRef.current - (spreadRef.current && pageRef.current > 1 ? 2 : 1), { haptic: true }),
     onCenterTap: () => setChrome((c) => !c),
     resetKey: page,
   })
@@ -113,7 +121,7 @@ export default function PdfReader({ item, blob, initialPage = 0, onPosition, onC
     let timer = null
     const onResize = () => {
       clearTimeout(timer)
-      timer = setTimeout(() => setResizeTick((n) => n + 1), 150)
+      timer = setTimeout(() => { setLandscape(window.innerWidth > window.innerHeight); setResizeTick((n) => n + 1) }, 150)
     }
     window.addEventListener('resize', onResize)
     window.addEventListener('orientationchange', onResize)
@@ -134,23 +142,32 @@ export default function PdfReader({ item, blob, initialPage = 0, onPosition, onC
     ;(async () => {
       try {
         const doc = docRef.current
-        const pdfPage = await doc.getPage(targetPage + 1)
-        if (!alive || gen !== genRef.current) return
-        const base = pdfPage.getViewport({ scale: 1 })
         const stage = stageRef.current.getBoundingClientRect()
         if (!stage.width || !stage.height) return
-        const fit = Math.min(stage.width / base.width, stage.height / base.height)
+        const isSpread = stage.width > stage.height && doc.numPages > 1
+        const left = isSpread ? (targetPage === 0 ? 0 : targetPage % 2 === 1 ? targetPage : targetPage - 1) : targetPage
+        const right = isSpread && left > 0 && left + 1 < doc.numPages ? left + 1 : -1
         const dpr = Math.min(window.devicePixelRatio || 1, 3)
-        const off = document.createElement('canvas')
-        await renderPdfPage(doc, targetPage + 1, off, fit * dpr)
+        const renderInto = async (pageIdx, canvas) => {
+          if (!canvas) return
+          if (pageIdx < 0) { canvas.style.display = 'none'; return }
+          const pdfPage = await doc.getPage(pageIdx + 1)
+          const base = pdfPage.getViewport({ scale: 1 })
+          const availW = right >= 0 ? stage.width / 2 : stage.width
+          const fit = Math.min(availW / base.width, stage.height / base.height)
+          const off = document.createElement('canvas')
+          await renderPdfPage(doc, pageIdx + 1, off, fit * dpr)
+          if (!alive || gen !== genRef.current || pageRef.current !== targetPage) return
+          canvas.width = off.width
+          canvas.height = off.height
+          canvas.style.display = 'block'
+          canvas.style.width = `${Math.floor(base.width * fit)}px`
+          canvas.style.height = `${Math.floor(base.height * fit)}px`
+          canvas.getContext('2d').drawImage(off, 0, 0)
+        }
+        await renderInto(left, canvasRef.current)
+        await renderInto(right, canvas2Ref.current)
         if (!alive || gen !== genRef.current || pageRef.current !== targetPage) return
-        const canvas = canvasRef.current
-        if (!canvas) return
-        canvas.width = off.width
-        canvas.height = off.height
-        canvas.style.width = `${Math.floor(base.width * fit)}px`
-        canvas.style.height = `${Math.floor(base.height * fit)}px`
-        canvas.getContext('2d').drawImage(off, 0, 0)
         setRenderedPage(targetPage)
       } catch (err) {
         if (alive && gen === genRef.current) {
@@ -161,7 +178,7 @@ export default function PdfReader({ item, blob, initialPage = 0, onPosition, onC
     })()
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, page, resizeTick])
+  }, [status, page, resizeTick, landscape])
 
   useEffect(() => {
     if (status === 'ready') onPosition?.({ pageIndex: page, pageCount, percent: pageCount ? (page + 1) / pageCount : 0 })
@@ -190,7 +207,8 @@ export default function PdfReader({ item, blob, initialPage = 0, onPosition, onC
             visibility: renderedPage >= 0 ? 'visible' : 'hidden',
           }}
         >
-          <canvas ref={canvasRef} className="cr-page-canvas" aria-label={`Page ${page + 1} of ${pageCount}`} />
+          <canvas ref={canvasRef} className="cr-page-canvas" aria-label={`Page ${leftPage + 1} of ${pageCount}`} />
+          <canvas ref={canvas2Ref} className="cr-page-canvas" style={{ display: 'none' }} aria-hidden="true" />
         </div>
         {status === 'loading' && (
           <div className="cr-message">
@@ -215,14 +233,14 @@ export default function PdfReader({ item, blob, initialPage = 0, onPosition, onC
       <div className={`cr-chrome cr-chrome-bottom${chrome ? '' : ' cr-chrome-hidden'}`}>
         <button
           type="button" className="cr-btn" aria-label="Previous page"
-          disabled={page <= 0} onClick={() => goTo(page - 1, { haptic: true })}
+          disabled={page <= 0} onClick={() => goTo(page - (spread && page > 1 ? 2 : 1), { haptic: true })}
         >‹</button>
         <div className="cr-indicator" aria-live="polite">
-          <span className="cr-accent">{pageCount ? page + 1 : 0}</span> / {pageCount}
+          <span className="cr-accent">{pageCount ? (rightPage >= 0 ? `${leftPage + 1}–${rightPage + 1}` : leftPage + 1) : 0}</span> / {pageCount}
         </div>
         <button
           type="button" className="cr-btn" aria-label="Next page"
-          disabled={page >= pageCount - 1} onClick={() => goTo(page + 1, { haptic: true })}
+          disabled={page >= pageCount - 1} onClick={() => goTo(page + (spread && page > 0 ? 2 : 1), { haptic: true })}
         >›</button>
       </div>
     </div>
