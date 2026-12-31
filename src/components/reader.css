@@ -114,15 +114,21 @@
   -webkit-user-select: none;
 }
 .ss-curl-under, .ss-curl-top { position: absolute; inset: 0; }
-.ss-curl-top { will-change: clip-path; }
+/* Own composited layer: clip-path writes during a turn must not
+   repaint the page text underneath (2026-12-31 smoothness pass). */
+.ss-curl-top { will-change: clip-path, transform; transform: translateZ(0); }
+.ss-curl-under { transform: translateZ(0); }
 /* Back-of-page flap: OPAQUE blank paper in the theme page colour,
    clipped to the turned-over strip between dragged edge and fold.
    Shading gradient only — no mirrored text showing through. */
 .ss-curl-flap {
-  position: absolute; top: 0; bottom: 0;
+  position: absolute; top: 0; bottom: 0; left: 0;
   overflow: hidden;
   background: var(--ss-bg, #000);
-  will-change: left, width;
+  /* Moved by transform (compositor), never left (layout). Width is
+     the one layout write per frame; the flap is a plain gradient,
+     so it repaints cheap. */
+  will-change: transform, width;
   box-shadow: -18px 0 28px rgba(0,0,0,.45);
 }
 .ss-curl-shade, .ss-curl-cast { position: absolute; inset: 0; pointer-events: none; }

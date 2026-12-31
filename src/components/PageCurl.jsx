@@ -15,7 +15,7 @@
 //   onCommit(dir)   Called ONCE per completed turn, dir = +1 (next) or
 //             -1 (prev), after the commit animation finishes. The parent
 //             must then make the target page the new `page` (and supply
-//             fresh next/prev). PageCurl resets its transform in the same
+//             fresh next/prev). PageCurl resets its layers in the same
 //             React batch, so the swap is seamless. Not called on a
 //             cancelled drag / snap-back.
 //   onCenterTap()   Optional. Tap in the middle 40% (edges turn pages).
@@ -41,7 +41,16 @@
 // found the reverse image distracting, 2026-12-14) between the dragged
 // edge and the fold, and the next page is revealed right of the fold
 // with a cast shadow hugging it. Backward mirrors this for the incoming
-// previous page. Clip-path/transform/opacity only.
+// previous page.
+//
+// Performance (2026-12-31, "ours just doesn't run as smoothly" vs
+// FlipHTML5): the drag/animation path writes styles DIRECTLY to layer
+// refs inside rAF — no React state per pointermove, no re-render, no
+// innerHTML re-parse. React renders only at rest and once when a turn
+// starts (mounting the under/flap layers); every frame after that is
+// clip-path/transform/opacity writes on composited layers. Pointer
+// moves are coalesced into one rAF, and coalesced pointer events are
+// drained so fast drags don't stair-step.
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { pageTurnHaptic } from '../lib/haptics.js'
 import { forwardCurl, backwardCurl, foldTiltPx } from '../lib/curl.js'
@@ -72,32 +81,121 @@ export default function PageCurl({
   disabled = false,
 }) {
   const stageRef = useRef(null)
-  // turn: { dir, dx } — dx is signed px the finger/animation has moved
-  // (negative = forward/leftward, positive = back/rightward), or
-  // { dir: 0, dx } for rubber-band resistance at a book edge.
-  const [turn, setTurn] = useState(null)
-  const turnRef = useRef(null)
+  const topRef = useRef(null) // flat front layer (clipped at fold)
+  const flapRef = useRef(null) // opaque back-of-sheet flap
+  const flapShadeRef = useRef(null)
+  const creaseRef = useRef(null)
+  const castRef = useRef(null)
+  // React state only tracks WHICH turn is mounted (dir), never dx:
+  // dx lives in turnRef and paints via refs. dir 0 = rubber-band.
+  const [mountedDir, setMountedDir] = useState(null)
+  const turnRef = useRef(null) // { dir, dx, grabFrac }
   const dragRef = useRef(null)
   const animRef = useRef(null)
   const animTimerRef = useRef(null)
-  const propsRef = useRef({ nextPage, prevPage, onCommit, onCenterTap, disabled })
-  propsRef.current = { nextPage, prevPage, onCommit, onCenterTap, disabled }
+  const frameRef = useRef(null) // pending drag paint rAF
+  const propsRef = useRef({ nextPage, prevPage, onCommit, onCenterTap, disabled, theme })
+  propsRef.current = { nextPage, prevPage, onCommit, onCenterTap, disabled, theme }
 
-  const setTurnBoth = useCallback((t) => {
-    turnRef.current = t
-    setTurn(t)
+  const width = () => (stageRef.current ? stageRef.current.clientWidth : 0) || 320
+
+  // Paint one frame from turnRef via direct style writes. No React.
+  const paint = useCallback(() => {
+    const turn = turnRef.current
+    const top = topRef.current
+    if (!top) return
+    if (!turn) {
+      top.style.clipPath = ''
+      top.style.transform = ''
+      return
+    }
+    const { dir, dx, grabFrac = 0.5 } = turn
+    if (dir === 0) {
+      top.style.clipPath = ''
+      top.style.transform = `translateX(${dx}px)`
+      return
+    }
+    top.style.transform = ''
+    const w = width()
+    const q = Math.min(1, Math.abs(dx) / w)
+    const tilt = foldTiltPx(q, grabFrac)
+    const shadowAlpha = propsRef.current.theme === 'black' ? 0.75 : 0.45
+    let foldX
+    let flapLeft
+    let flapWidth
+    let flapGradient
+    let castX
+    if (dir > 0) {
+      const g = forwardCurl(q, w)
+      foldX = g.foldX
+      flapLeft = g.flapLeft
+      flapWidth = g.flapWidth
+      const shade = g.shade * shadowAlpha
+      flapGradient = `linear-gradient(90deg, rgba(0,0,0,${(0.25 + shade * 0.55).toFixed(3)}) 0%, rgba(0,0,0,${(shade * 0.18).toFixed(3)}) 55%, rgba(255,255,255,${(shade * 0.22).toFixed(3)}) 88%, rgba(0,0,0,${(shade * 0.7).toFixed(3)}) 100%)`
+      castX = g.foldX
+    } else {
+      const g = backwardCurl(q, w)
+      foldX = g.leadX
+      flapLeft = g.flapLeft
+      flapWidth = g.flapWidth
+      const shade = g.shade * shadowAlpha
+      flapGradient = `linear-gradient(270deg, rgba(0,0,0,${(0.25 + shade * 0.55).toFixed(3)}) 0%, rgba(0,0,0,${(shade * 0.18).toFixed(3)}) 55%, rgba(255,255,255,${(shade * 0.22).toFixed(3)}) 88%, rgba(0,0,0,${(shade * 0.7).toFixed(3)}) 100%)`
+      castX = g.leadX + g.flapWidth
+    }
+    top.style.clipPath =
+      `polygon(0 0, ${foldX + tilt}px 0, ${foldX - tilt}px 100%, 0 100%)`
+    const flap = flapRef.current
+    if (flap) {
+      if (flapWidth > 0.5) {
+        flap.style.display = ''
+        flap.style.transform = `translateX(${flapLeft}px)`
+        flap.style.width = `${flapWidth}px`
+        if (flapShadeRef.current) flapShadeRef.current.style.background = flapGradient
+      } else {
+        flap.style.display = 'none'
+      }
+    }
+    const shade = Math.sin(q * Math.PI) * shadowAlpha
+    if (creaseRef.current) {
+      creaseRef.current.style.background =
+        `linear-gradient(90deg, rgba(0,0,0,0) ${Math.max(0, foldX - 72)}px, rgba(0,0,0,${shade.toFixed(3)}) ${foldX}px, rgba(0,0,0,0) ${foldX + 2}px)`
+    }
+    if (castRef.current) {
+      castRef.current.style.background =
+        `linear-gradient(90deg, rgba(0,0,0,0) ${Math.max(0, castX - 8)}px, rgba(0,0,0,${(shade * 0.75).toFixed(3)}) ${castX + 6}px, rgba(0,0,0,0) ${castX + 64}px)`
+    }
   }, [])
+
+  // Mount/unmount the turn layers in React; dx paints via refs.
+  const beginTurn = useCallback((dir, dx, grabFrac) => {
+    turnRef.current = { dir, dx, grabFrac }
+    setMountedDir(dir)
+  }, [])
+
+  const endTurn = useCallback(() => {
+    turnRef.current = null
+    setMountedDir(null)
+    // Layers unmount with the state change; clear the top layer's
+    // clip/transform in the same batch so the new page is clean.
+    if (topRef.current) {
+      topRef.current.style.clipPath = ''
+      topRef.current.style.transform = ''
+    }
+  }, [])
+
+  // After React mounts a turn's layers, paint the current dx once.
+  useEffect(() => { if (mountedDir !== null) paint() }, [mountedDir, paint])
 
   const cancelAnim = useCallback(() => {
     if (animRef.current) cancelAnimationFrame(animRef.current)
     animRef.current = null
     if (animTimerRef.current) clearTimeout(animTimerRef.current)
     animTimerRef.current = null
+    if (frameRef.current) cancelAnimationFrame(frameRef.current)
+    frameRef.current = null
   }, [])
 
   useEffect(() => cancelAnim, [cancelAnim])
-
-  const width = () => (stageRef.current ? stageRef.current.clientWidth : 0) || 320
 
   // Animate dx from its current value to `toDx`; onDone at the end.
   const animateTo = useCallback((dir, toDx, ms, ease, onDone) => {
@@ -110,14 +208,15 @@ export default function PageCurl({
       if (finished) return
       finished = true
       cancelAnim()
-      setTurnBoth({ dir, dx: toDx, grabFrac })
+      turnRef.current = { dir, dx: toDx, grabFrac }
+      paint()
       if (onDone) onDone()
     }
     const step = (now) => {
       if (finished) return
       const t = Math.min(1, (now - start) / ms)
-      const dx = fromDx + (toDx - fromDx) * ease(t)
-      setTurnBoth({ dir, dx, grabFrac })
+      turnRef.current = { dir, dx: fromDx + (toDx - fromDx) * ease(t), grabFrac }
+      paint()
       if (t < 1) animRef.current = requestAnimationFrame(step)
       else finish()
     }
@@ -125,7 +224,7 @@ export default function PageCurl({
     // Watchdog: if rAF stalls (backgrounded tab, WebView hiccup) the
     // turn still settles — never a page stuck half-folded.
     animTimerRef.current = setTimeout(finish, ms + 200)
-  }, [cancelAnim, setTurnBoth])
+  }, [cancelAnim, paint])
 
   // Commit decision made: haptic now (turn is guaranteed — pointer is
   // ignored during the animation), animate fully over, then hand the
@@ -135,14 +234,14 @@ export default function PageCurl({
     pageTurnHaptic()
     animateTo(dir, dir > 0 ? -w : w, COMMIT_MS, easeInOutCubic, () => {
       const cb = propsRef.current.onCommit
-      setTurnBoth(null)
+      endTurn()
       if (cb) cb(dir)
     })
-  }, [animateTo, setTurnBoth])
+  }, [animateTo, endTurn])
 
   const cancel = useCallback((dir) => {
-    animateTo(dir, 0, CANCEL_MS, easeOutCubic, () => setTurnBoth(null))
-  }, [animateTo, setTurnBoth])
+    animateTo(dir, 0, CANCEL_MS, easeOutCubic, () => endTurn())
+  }, [animateTo, endTurn])
 
   const canTurn = (dir) => (dir > 0 ? propsRef.current.nextPage != null : propsRef.current.prevPage != null)
 
@@ -154,7 +253,7 @@ export default function PageCurl({
     if (propsRef.current.disabled || dragRef.current || animRef.current) return
     const dir = command.dir > 0 ? 1 : -1
     if (!canTurn(dir)) return
-    setTurnBoth({ dir, dx: 0 })
+    beginTurn(dir, 0, 0.5)
     commit(dir)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [command])
@@ -164,7 +263,7 @@ export default function PageCurl({
     if (e.button != null && e.button !== 0) return
     if (e.target && e.target.closest && e.target.closest('a,button,input,select,textarea,label')) return
     cancelAnim()
-    if (turnRef.current) setTurnBoth(null)
+    if (turnRef.current) endTurn()
     dragRef.current = {
       id: e.pointerId,
       x: e.clientX,
@@ -181,32 +280,45 @@ export default function PageCurl({
   function onPointerMove(e) {
     const d = dragRef.current
     if (!d || e.pointerId !== d.id) return
-    const dx = e.clientX - d.x
-    const dy = e.clientY - d.y
+    // Drain coalesced events: at 120Hz touch sampling the browser
+    // batches sub-frame points; the last one is the freshest finger
+    // position, and the samples feed flick velocity accurately.
+    const events = e.getCoalescedEvents ? e.getCoalescedEvents() : []
+    const last = events.length ? events[events.length - 1] : e
     const now = performance.now()
-    d.samples.push({ x: e.clientX, t: now })
+    for (const ev of events.length ? events : [e]) {
+      d.samples.push({ x: ev.clientX, t: now })
+    }
     while (d.samples.length > 2 && now - d.samples[0].t > 120) d.samples.shift()
+    const dx = last.clientX - d.x
+    const dy = last.clientY - d.y
     if (!d.moved) {
       // Start the curl only on a clearly horizontal drag.
       if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy) * 0.7) return
       d.moved = true
       d.dir = dx < 0 ? 1 : -1
       if (!canTurn(d.dir)) d.dir = 0 // book edge: rubber-band only
-    }
-    if (d.dir === 0) {
-      setTurnBoth({ dir: 0, dx: dx * 0.25, grabFrac: d.grabFrac })
-      return
+      beginTurn(d.dir, 0, d.grabFrac)
     }
     // Clamp to the locked direction: reversing past the start point
     // flattens the page, it never flips to the other side mid-drag.
-    const clamped = d.dir > 0 ? Math.min(0, dx) : Math.max(0, dx)
-    setTurnBoth({ dir: d.dir, dx: clamped, grabFrac: d.grabFrac })
+    const clamped = d.dir === 0 ? dx * 0.25
+      : d.dir > 0 ? Math.min(0, dx) : Math.max(0, dx)
+    turnRef.current = { dir: d.dir, dx: clamped, grabFrac: d.grabFrac }
+    // One paint per frame, however many moves arrive.
+    if (!frameRef.current) {
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = null
+        paint()
+      })
+    }
   }
 
   function endDrag(e, aborted) {
     const d = dragRef.current
     if (!d || (e.pointerId != null && e.pointerId !== d.id)) return
     dragRef.current = null
+    if (frameRef.current) { cancelAnimationFrame(frameRef.current); frameRef.current = null }
     const w = width()
     const dx = e.clientX - d.x
     const dt = performance.now() - d.t
@@ -215,92 +327,28 @@ export default function PageCurl({
       // Tap: left 30% prev, right 30% next, middle = center tap.
       const rect = stageRef.current.getBoundingClientRect()
       const frac = (e.clientX - rect.left) / Math.max(1, rect.width)
-      if (frac < 0.3 && canTurn(-1)) { setTurnBoth({ dir: -1, dx: 0 }); commit(-1) }
-      else if (frac > 0.7 && canTurn(1)) { setTurnBoth({ dir: 1, dx: 0 }); commit(1) }
+      if (frac < 0.3 && canTurn(-1)) { beginTurn(-1, 0, d.grabFrac); commit(-1) }
+      else if (frac > 0.7 && canTurn(1)) { beginTurn(1, 0, d.grabFrac); commit(1) }
       else if (frac >= 0.3 && frac <= 0.7 && propsRef.current.onCenterTap) propsRef.current.onCenterTap()
       return
     }
-    if (!d.moved || !turnRef.current) { setTurnBoth(null); return }
+    if (!d.moved || !turnRef.current) { endTurn(); return }
     if (d.dir === 0) { cancel(0); return }
 
     // Flick velocity from the recent samples, signed in drag direction.
     const first = d.samples[0]
-    const last = d.samples[d.samples.length - 1]
-    const v = last.t > first.t ? (last.x - first.x) / (last.t - first.t) : 0
+    const lastSample = d.samples[d.samples.length - 1]
+    const v = lastSample.t > first.t ? (lastSample.x - first.x) / (lastSample.t - first.t) : 0
     const flick = Math.abs(dx) > FLICK_MIN_PX && Math.abs(v) > FLICK_MIN_VELOCITY &&
       (d.dir > 0 ? v < 0 : v > 0)
     if (!aborted && (Math.abs(dx) > w * COMMIT_FRACTION || flick)) commit(d.dir)
     else cancel(d.dir)
   }
 
-  // ---- render ----
-  const w = stageRef.current ? stageRef.current.clientWidth : 0
-  const dir = turn ? turn.dir : 0
-  const dx = turn ? turn.dx : 0
-  const grabFrac = turn && turn.grabFrac != null ? turn.grabFrac : 0.5
-  const q = w ? Math.min(1, Math.abs(dx) / w) : 0
-  const turning = dir !== 0 && turn != null && w > 0
-  const shadowAlpha = theme === 'black' ? 0.75 : 0.45
-  const tilt = turning ? foldTiltPx(q, grabFrac) : 0
-
-  // Layers: under (revealed page) -> flat front (clipped at fold) ->
-  // back-of-page flap (opaque blank) -> shadows. At rest only the
-  // current page renders, unclipped, untransformed: clean full page.
-  let under = null
-  let flat = page
-  let flatStyle
-  let flap = null // { left, width, gradient } — opaque blank paper back
-  let cast = null
-
-  if (!turning) {
-    if (dir === 0 && dx !== 0) flatStyle = { transform: `translateX(${dx}px)` }
-  } else if (dir > 0) {
-    const g = forwardCurl(q, w)
-    const shade = g.shade * shadowAlpha
-    under = nextPage
-    flat = page
-    // Diagonal fold: polygon keeps spine side, fold tilts with grab.
-    flatStyle = {
-      clipPath: `polygon(0 0, ${g.foldX + tilt}px 0, ${g.foldX - tilt}px 100%, 0 100%)`,
-    }
-    if (g.flapWidth > 0.5) {
-      flap = {
-        left: g.flapLeft,
-        width: g.flapWidth,
-        // Back of sheet: darker overall, highlight rolling toward
-        // the fold (right edge), deep shade at the dragged edge.
-        gradient: `linear-gradient(90deg, rgba(0,0,0,${(0.25 + shade * 0.55).toFixed(3)}) 0%, rgba(0,0,0,${(shade * 0.18).toFixed(3)}) 55%, rgba(255,255,255,${(shade * 0.22).toFixed(3)}) 88%, rgba(0,0,0,${(shade * 0.7).toFixed(3)}) 100%)`,
-        clipPath: `polygon(0 0, 100% 0, 100% 100%, 0 100%)`,
-      }
-    }
-    cast = `linear-gradient(90deg, rgba(0,0,0,0) ${Math.max(0, g.foldX - 8)}px, rgba(0,0,0,${(shade * 0.75).toFixed(3)}) ${g.foldX + 6}px, rgba(0,0,0,0) ${g.foldX + 64}px)`
-  } else {
-    const g = backwardCurl(q, w)
-    const shade = g.shade * shadowAlpha
-    under = page
-    flat = prevPage
-    flatStyle = {
-      clipPath: `polygon(0 0, ${g.leadX + tilt}px 0, ${g.leadX - tilt}px 100%, 0 100%)`,
-    }
-    if (g.flapWidth > 0.5) {
-      flap = {
-        left: g.flapLeft,
-        width: g.flapWidth,
-        gradient: `linear-gradient(270deg, rgba(0,0,0,${(0.25 + shade * 0.55).toFixed(3)}) 0%, rgba(0,0,0,${(shade * 0.18).toFixed(3)}) 55%, rgba(255,255,255,${(shade * 0.22).toFixed(3)}) 88%, rgba(0,0,0,${(shade * 0.7).toFixed(3)}) 100%)`,
-      }
-    }
-    const castX = g.leadX + g.flapWidth
-    cast = `linear-gradient(90deg, rgba(0,0,0,0) ${Math.max(0, castX - 8)}px, rgba(0,0,0,${(shade * 0.75).toFixed(3)}) ${castX + 6}px, rgba(0,0,0,0) ${castX + 64}px)`
-  }
-
-  // Crease shading on the flat front, hugging the fold from inside.
-  const crease = turning
-    ? (() => {
-        const foldX = dir > 0 ? forwardCurl(q, w).foldX : backwardCurl(q, w).leadX
-        const a = (Math.sin(q * Math.PI) * shadowAlpha).toFixed(3)
-        return `linear-gradient(90deg, rgba(0,0,0,0) ${Math.max(0, foldX - 72)}px, rgba(0,0,0,${a}) ${foldX}px, rgba(0,0,0,0) ${foldX + 2}px)`
-      })()
-    : null
+  // ---- render (rest + turn mount only; frames paint via refs) ----
+  const turning = mountedDir !== null && mountedDir !== 0
+  const under = turning ? (mountedDir > 0 ? nextPage : page) : null
+  const flat = turning && mountedDir < 0 ? prevPage : page
 
   return (
     <div
@@ -319,22 +367,19 @@ export default function PageCurl({
       {under != null && (
         <div className="ss-curl-under" aria-hidden="true">
           {renderNode(under)}
-          {cast && <div className="ss-curl-cast" style={{ background: cast }} />}
+          <div className="ss-curl-cast" ref={castRef} />
         </div>
       )}
-      <div className="ss-curl-top" style={flatStyle}>
+      <div className="ss-curl-top" ref={topRef}>
         {renderNode(flat)}
-        {crease && <div className="ss-curl-shade" style={{ background: crease }} />}
+        {turning && <div className="ss-curl-shade" ref={creaseRef} />}
       </div>
-      {flap && (
-        <div
-          className="ss-curl-flap"
-          aria-hidden="true"
-          style={{ left: flap.left, width: flap.width }}
-        >
+      {turning && (
+        <div className="ss-curl-flap" ref={flapRef} aria-hidden="true"
+          style={{ display: 'none' }}>
           {/* Opaque blank paper back: theme colour from CSS, shading
               gradient only. No page copy — nothing shows through. */}
-          <div className="ss-curl-shade" style={{ background: flap.gradient }} />
+          <div className="ss-curl-shade" ref={flapShadeRef} />
         </div>
       )}
     </div>

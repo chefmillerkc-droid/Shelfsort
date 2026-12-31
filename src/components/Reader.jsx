@@ -371,11 +371,24 @@ export default function Reader({ item, blob, initialPosition, onPosition, onClos
   }
 
   // ---- page nodes for PageCurl ----
-  const pageNode = (html) => (
-    <div className="ss-page">
-      <div className="ss-page-inner" dangerouslySetInnerHTML={{ __html: html || '' }} />
-    </div>
-  )
+  // Memoized per html string: PageCurl re-renders only at rest/turn
+  // mount now, but a fresh element would still re-parse innerHTML on
+  // those renders. Same html -> same element -> React skips the DOM.
+  const pageNodeCacheRef = useRef(new Map())
+  const pageNode = (html) => {
+    const key = html || ''
+    let node = pageNodeCacheRef.current.get(key)
+    if (!node) {
+      if (pageNodeCacheRef.current.size > 8) pageNodeCacheRef.current.clear()
+      node = (
+        <div className="ss-page">
+          <div className="ss-page-inner" dangerouslySetInnerHTML={{ __html: key }} />
+        </div>
+      )
+      pageNodeCacheRef.current.set(key, node)
+    }
+    return node
+  }
   const placeholderNode = (ci) => (
     <div className="ss-page">
       <div className="ss-page-inner ss-page-placeholder">
