@@ -20,6 +20,7 @@ import {
 import {
   runNetworkProbes, loadCapacitorHttp, formatProbeReport,
 } from './lib/networkDiag.js'
+import { THEMES, loadThemeId, saveThemeId, applyTheme } from './lib/theme.js'
 import {
   publishCarCatalog, fetchCarPositions, mergeCarPositions, stopCarPlayback,
 } from './lib/androidAuto.js'
@@ -77,10 +78,18 @@ async function fetchCoverBlob({ coverItem, item }) {
 const coverQueue = createCoverQueue({
   concurrency: 6,
   load: async (key, payload) => {
-    const blob = await fetchCoverBlob(payload).catch(() => null)
-    const url = blob ? URL.createObjectURL(blob) : null
-    if (url) coverUrlCache.set(key, url)
-    return url
+    // Retry transient failures (network blip, Drive throttle) with
+    // backoff so a cover doesn't stay placeholder for the session.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const blob = await fetchCoverBlob(payload).catch(() => null)
+      if (blob) {
+        const url = URL.createObjectURL(blob)
+        coverUrlCache.set(key, url)
+        return url
+      }
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)))
+    }
+    return null
   },
 })
 function loadCoverUrl(coverItem, item = null) {
@@ -100,11 +109,21 @@ function Cover({ item, square, cached, pinned, coverItem, canFetchCover }) {
     if (url || !canFetchCover) return undefined
     if (!coverItem && !EXTRACTABLE_FORMATS.has(item.format)) return undefined
     let cancelled = false
-    const load = () => loadCoverUrl(coverItem, item).then((u) => { if (!cancelled && u) setUrl(u) })
+    let loading = false
+    const load = () => {
+      if (loading) return
+      loading = true
+      loadCoverUrl(coverItem, item).then((u) => {
+        loading = false
+        if (!cancelled && u) setUrl(u)
+      })
+    }
     const el = ref.current
     if (!el || typeof IntersectionObserver === 'undefined') { load(); return undefined }
+    // Stay subscribed: if the load failed, scrolling the card back
+    // into view tries again instead of leaving a placeholder.
     const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) { io.disconnect(); load() }
+      if (entries.some((e) => e.isIntersecting)) load()
     }, { rootMargin: '1200px' })
     io.observe(el)
     return () => { cancelled = true; io.disconnect() }
@@ -112,7 +131,10 @@ function Cover({ item, square, cached, pinned, coverItem, canFetchCover }) {
   return (
     <div className={`cover${square ? ' square' : ''}`} ref={ref}>
       {url
-        ? <img src={url} alt="" loading="lazy" />
+        ? <img src={url} alt="" loading="lazy" onError={() => {
+            coverUrlCache.delete(coverKey)
+            setUrl('')
+          }} />
         : <div className="ph" style={{ background: `linear-gradient(160deg,hsl(${h} 38% 30%),hsl(${(h + 40) % 360} 42% 16%))` }}>
             <div className="pt">{item.title}</div>
             {item.author ? <div className="pa">{item.author}</div> : null}
@@ -134,6 +156,8 @@ export default function App() {
   const [mode, setMode] = useState('signedout') // signedout|drive
   const [err, setErr] = useState('')
   const [nav, setNav] = useState('home') // home|library|shelves|settings
+  const [themeId, setThemeId] = useState(() => loadThemeId())
+  useEffect(() => { applyTheme(themeId); saveThemeId(themeId) }, [themeId])
   const [tab, setTab] = useState('Books')
   const [query, setQuery] = useState('')
   const [folder, setFolder] = useState(null) // {shelf, seriesPath[]}
@@ -723,6 +747,18 @@ refreshCache()
             <button className="btn ghost" onClick={runNetworkTest} disabled={Boolean(netTest?.running)}>
               {netTest?.running ? 'Testing…' : 'Test network'}
             </button>
+          </div>
+          <div className="setrow"><div style={{ flex: 1 }}><div>Theme</div>
+            <div className="d">Colors for the whole app. Applies instantly.</div>
+            <div className="themepick">
+              {THEMES.map((t) => (
+                <button key={t.id} className={`themechip${themeId === t.id ? ' sel' : ''}`}
+                  onClick={() => setThemeId(t.id)} aria-pressed={themeId === t.id}>
+                  <span className="sw" style={{ background: `linear-gradient(160deg, ${t.vars['--head2']}, ${t.vars['--accent-fill']} 60%, ${t.vars['--bg']} 61%)` }} />
+                  {t.name}
+                </button>
+              ))}
+            </div></div>
           </div>
           <div className="setrow"><div><div>ShelfSort 0.8 · build {BUILD_STAMP}</div>
             <div className="d">Drive-native. Simple and functional.</div></div></div>

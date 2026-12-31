@@ -1,7 +1,7 @@
 :root{
-  --bg:#0e0f12; --bg2:#15171c; --surface:#1f222a; --surface2:#2a2e38;
-  --text:#f2f3f5; --grey:#9aa0a6; --grey2:#6f757d; --accent:#8ab4f8;
-  --accent-fill:#a8c7fa; --accent-ink:#0b1b33; --line:#262a33; --danger:#f28b82;
+  --bg:#000000; --bg2:#12060e; --surface:#1c0a16; --surface2:#2b1220;
+  --text:#ffffff; --grey:#c9a9bd; --grey2:#9b7f8f; --accent:#ff2e93;
+  --accent-fill:#e20074; --accent-ink:#ffffff; --line:#331726; --danger:#f28b82;
   --radius:12px;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -18,8 +18,8 @@ input{font:inherit}
 .searchpill svg{flex:none;color:var(--grey)}
 .searchpill input{flex:1;background:none;border:0;outline:0;color:var(--text);font-size:17px;min-width:0}
 .searchpill input::placeholder{color:var(--grey)}
-.avatar{width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#3b4a63,#8ab4f8);
-  display:grid;place-items:center;font-weight:700;color:#0b1b33;flex:none}
+.avatar{width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#5c0030,#ff2e93);
+  display:grid;place-items:center;font-weight:700;color:#fff;flex:none}
 .tabs{display:flex;gap:26px;padding:16px 6px 0;border-bottom:1px solid var(--line);
   overflow-x:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
@@ -27,8 +27,8 @@ input{font:inherit}
 .tab.sel{color:var(--accent)}
 .tab.sel::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:3px;
   border-radius:3px;background:var(--accent)}
-.banner{margin:14px 16px 0;padding:12px 14px;background:#26314a;border-radius:var(--radius);
-  color:#cfe0fd;font-size:14px;line-height:1.45}
+.banner{margin:14px 16px 0;padding:12px 14px;background:#3d0a26;border-radius:var(--radius);
+  color:#ffd3e8;font-size:14px;line-height:1.45}
 .banner button{color:var(--accent);font-weight:600;padding:0}
 .section{padding:18px 16px 4px}
 .section h2{font-size:22px;margin:0 0 14px;font-weight:600}
@@ -76,7 +76,7 @@ input{font:inherit}
   font-size:13px;padding:2px 10px}
 .navitem .pill{padding:4px 20px;border-radius:999px;display:grid;place-items:center}
 .navitem.sel{color:var(--text)}
-.navitem.sel .pill{background:#39445c;color:#dbe7fd}
+.navitem.sel .pill{background:#4a0e30;color:#ff7ab8}
 .sheetwrap{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.6);
   display:flex;align-items:flex-end;justify-content:center}
 .sheet{background:var(--bg2);width:100%;max-width:560px;max-height:88vh;overflow:auto;
@@ -105,3 +105,63 @@ input{font:inherit}
 .backrow h2{font-size:20px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .iconbtn{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;color:var(--text);flex:none}
 .iconbtn:active{background:var(--surface)}
+
+/* --- UI polish pass 2026-12-31 --- */
+/* Tablet: use the width instead of a phone column floating in space */
+@media (min-width: 700px){
+  .app{max-width:920px}
+  .bottomnav .in{max-width:920px}
+  .sheet{max-width:640px}
+  .grid{grid-template-columns:repeat(5,1fr);gap:26px 18px;padding:20px}
+  .continue-card{width:220px}
+  .continue-card .cover{width:220px;height:330px}
+}
+@media (min-width: 1100px){
+  .app{max-width:1180px}
+  .bottomnav .in{max-width:1180px}
+  .grid{grid-template-columns:repeat(6,1fr)}
+}
+/* Covers: depth + spine edge, like real books on a shelf */
+.cover{box-shadow:0 4px 14px rgba(0,0,0,.45), inset 3px 0 6px rgba(0,0,0,.25)}
+.bookcard:active .cover,.continue-card:active .cover{transform:scale(.98)}
+.cover{transition:transform .12s ease}
+/* Type rhythm */
+.section h2{letter-spacing:-.01em}
+.bookcard .t{font-weight:550}
+.shelfrow .nm{font-weight:550}
+/* Touch feedback everywhere */
+.tab:active,.shelfrow:active,.navitem:active{opacity:.65}
+.btn:active{transform:scale(.97)}
+.btn{transition:transform .1s ease}
+/* Bottom nav: frosted, content scrolls under */
+.bottomnav{background:color-mix(in srgb, var(--bg) 92%, transparent);backdrop-filter:blur(12px)}
+/* Topbar separation on scroll */
+.topbar{box-shadow:0 1px 0 rgba(255,255,255,.04)}
+/* Detail sheet: drag handle affordance */
+.sheet{position:relative}
+.sheet::before{content:"";position:absolute;top:8px;left:50%;transform:translateX(-50%);
+  width:40px;height:4px;border-radius:4px;background:var(--surface2)}
+/* Placeholder covers: richer gradient handled inline; add vignette */
+.cover .ph{box-shadow:inset 0 0 40px rgba(0,0,0,.35)}
+/* Focus visibility for keyboard/switch access */
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+
+/* --- Magenta/black theme 2026-12-31 (Casey reference: T-Mobile app) --- */
+.topbar{background:linear-gradient(180deg,var(--head1) 0%,var(--head2) 55%,var(--head3) 100%);
+  padding-bottom:14px;border-radius:0 0 24px 24px;box-shadow:none}
+.searchpill{background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.25)}
+.searchpill input::placeholder{color:rgba(255,255,255,.75)}
+.searchpill svg{color:#fff}
+.tabs{border-bottom:0}
+.tab{color:rgba(255,255,255,.72)}
+.tab.sel{color:#fff}
+.tab.sel::after{background:#fff}
+.bottomnav{border-top:1px solid var(--line)}
+.navitem.sel{color:var(--accent)}
+
+/* Theme picker */
+.themepick{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px}
+.themechip{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;color:var(--grey)}
+.themechip .sw{width:52px;height:52px;border-radius:16px;border:2px solid transparent}
+.themechip.sel{color:var(--text)}
+.themechip.sel .sw{border-color:var(--accent);box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--accent)}
