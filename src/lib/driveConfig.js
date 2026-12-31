@@ -22,8 +22,7 @@ export const SHELF_FOLDERS = [
   'Books',
   'Comics',
   'Audiobooks',
-  'TTRPG Source Books',
-  'WOD',
+  'TTRPGs',
   'Book Covers',
 ]
 

@@ -94,13 +94,13 @@ const fixture = () => buildCatalog([
   raw('cov2', 'Book Covers/Alias 004 (2002) (FBScan).cbr_2.png'),
   raw('cov3', 'Book Covers/Alias 004 (2002) (FBScan).cbr_1.png'),
   raw('covX', 'Book Covers/Some Other Book.epub_1.png'),
-  raw('w1', 'WOD/Changeling/1997 WW7300 Changeling The Dreaming.pdf'),
+  raw('w1', 'TTRPGs/WOD/Changeling/1997 WW7300 Changeling The Dreaming.pdf'),
 ])
 
 test('buildShelfTree mirrors Drive folders with counts', () => {
   const tree = buildShelfTree(fixture())
   assert.deepEqual(tree.map((s) => s.name),
-    ['Books', 'Comics', 'Audiobooks', 'WOD', 'Book Covers'])
+    ['Books', 'Comics', 'Audiobooks', 'TTRPGs', 'Book Covers'])
   const books = tree.find((s) => s.name === 'Books')
   assert.equal(books.count, 2)
   assert.equal(books.children[0].name, 'Alex Stern')
