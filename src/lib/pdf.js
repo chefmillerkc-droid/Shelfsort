@@ -77,3 +77,36 @@ export async function searchPdf(doc, query) {
   }
   return hits
 }
+
+// First-page cover via range requests: pdf.js pulls only the chunks
+// it needs (xref + page 1 objects), so a 150 MB rulebook cover costs
+// a few range fetches, not a full download. rangeFetch(start,end)
+// -> Promise<Blob|ArrayBuffer> of [start,end).
+export async function pdfCoverBlob(size, rangeFetch) {
+  class RangeTransport extends pdfjsLib.PDFDataRangeTransport {
+    requestDataRange(begin, end) {
+      rangeFetch(begin, end)
+        .then(async (r) => {
+          const buf = r instanceof ArrayBuffer ? r : await r.arrayBuffer()
+          this.onDataRange(begin, new Uint8Array(buf))
+        })
+        .catch(() => this.onDataRange(begin, new Uint8Array(0)))
+    }
+  }
+  const transport = new RangeTransport(size, new Uint8Array(0))
+  const task = pdfjsLib.getDocument({ range: transport, rangeChunkSize: 262144, disableAutoFetch: true, disableStream: true })
+  const doc = await task.promise
+  try {
+    const page = await doc.getPage(1)
+    const base = page.getViewport({ scale: 1 })
+    const scale = 480 / base.width
+    const viewport = page.getViewport({ scale })
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.floor(viewport.width)
+    canvas.height = Math.floor(viewport.height)
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise
+    return await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.8))
+  } finally {
+    doc.destroy?.().catch(() => {})
+  }
+}

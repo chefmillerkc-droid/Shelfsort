@@ -10,8 +10,7 @@
 //   MP3   ID3 tag range -> APIC image
 //   CBR   skipped lazy (RAR has no cheap range index; cover comes
 //         on open) — placeholder until then
-//   PDF   skipped lazy (first-page render needs the file + pdf.js;
-//         not cheap) — placeholder
+//   PDF   pdf.js range transport -> first page render (chunks only)
 // Book Covers folder matches keep priority in App.jsx; this is the
 // fallback. Thumbnails cache under extractedCoverId(item).
 
@@ -19,7 +18,7 @@ import { openZipRange } from './zipRange.js'
 import { parseAudio, parseMp3Tags, id3TagSize, sniffImageMime } from './audio.js'
 import { naturalCompare } from './catalogDrive.js'
 
-export const EXTRACTABLE_FORMATS = new Set(['epub', 'cbz', 'm4b', 'm4a', 'mp3'])
+export const EXTRACTABLE_FORMATS = new Set(['epub', 'cbz', 'm4b', 'm4a', 'mp3', 'pdf'])
 export const extractedCoverId = (item) => `cover-extract:${item?.id}`
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024
 const HEAD_BYTES = 4 * 1024 * 1024
@@ -195,6 +194,11 @@ async function audioCover(item, rangeFetch) {
   return moovTailCover(tail)
 }
 
+async function pdfCover(item, rangeFetch) {
+  const { pdfCoverBlob } = await import('./pdf.js')
+  return pdfCoverBlob(Number(item.size), (start, end) => rangeFetch(item, start, end))
+}
+
 // rangeFetch(item, start, end) -> Promise<Blob> of [start, end).
 // Returns an image Blob or null (placeholder). Never throws.
 export async function extractCoverBlob(item, { rangeFetch } = {}) {
@@ -203,7 +207,9 @@ export async function extractCoverBlob(item, { rangeFetch } = {}) {
     if (!item.size) return null
     const blob = (item.format === 'epub' || item.format === 'cbz')
       ? await zipCover(item, rangeFetch)
-      : await audioCover(item, rangeFetch)
+      : item.format === 'pdf'
+        ? await pdfCover(item, rangeFetch)
+        : await audioCover(item, rangeFetch)
     if (!blob || !blob.size || blob.size > MAX_IMAGE_BYTES) return null
     if (!blob.type.startsWith('image/')) {
       const head = new Uint8Array(await blob.slice(0, 16).arrayBuffer())
