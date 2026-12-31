@@ -110,3 +110,22 @@ export async function pdfCoverBlob(size, rangeFetch) {
     doc.destroy?.().catch(() => {})
   }
 }
+
+// Streaming open: pdf.js range transport over Drive range fetches.
+// Pages load on demand; nothing downloads whole. Background fetch
+// fills the rest while reading (disableAutoFetch false).
+export async function loadPdfStreaming(size, rangeFetch) {
+  class RangeTransport extends pdfjsLib.PDFDataRangeTransport {
+    requestDataRange(begin, end) {
+      rangeFetch(begin, end)
+        .then(async (r) => {
+          const buf = r instanceof ArrayBuffer ? r : await r.arrayBuffer()
+          this.onDataRange(begin, new Uint8Array(buf))
+        })
+        .catch(() => this.onDataRange(begin, new Uint8Array(0)))
+    }
+  }
+  const transport = new RangeTransport(size, new Uint8Array(0))
+  const task = pdfjsLib.getDocument({ range: transport, rangeChunkSize: 524288, disableStream: true })
+  return task.promise
+}

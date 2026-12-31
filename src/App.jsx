@@ -381,7 +381,15 @@ refreshCache()
   async function openItem(item, localBlob = null) {
     setErr('')
     let blob = localBlob
-    if (!blob) {
+    let stream = null
+    // PDFs stream from Drive by range request — no full download
+    // before first page. Cached/local copies still open from disk.
+    if (!blob && item.format === 'pdf' && item.source !== 'local'
+        && mode === 'drive' && !cachedIds.has(item.id) && item.size) {
+      stream = { size: Number(item.size),
+        rangeFetch: (start, end) => drive.driveRangeFetch(item, start, end) }
+    }
+    if (!blob && !stream) {
       try { blob = await loadBlob(item) }
       catch (e) { setErr(String(e.message || e)); return }
     }
@@ -399,7 +407,7 @@ refreshCache()
       if (url) itemWithCover = { ...item, coverUrl: url }
     }
     setDetail(null)
-    setOpen({ item: itemWithCover, blob, kind, pair })
+    setOpen({ item: itemWithCover, blob, stream, kind, pair })
   }
 
   // Import local files into the persistent Local shelf: bytes into
@@ -494,8 +502,11 @@ refreshCache()
     try {
       if (pinnedIds.has(item.id)) await cache.unpin(item.id)
       else {
-        if (!cachedIds.has(item.id)) await openItem(item) // downloads; then pin below may race — pin after
+        // Pin = offline copy: download whole file, then pin it.
+        // Unpinned PDFs stream and are never stored whole.
+        if (!cachedIds.has(item.id)) await loadBlob(item)
         await cache.pin(item.id)
+        setNotice(`Pinned “${item.title}” — saved for offline reading.`)
       }
       await refreshCache()
     } catch (e) { setErr(String(e.message || e)) }
@@ -503,7 +514,7 @@ refreshCache()
 
   if (open) {
     const pos = positions[open.item.id] || {}
-    const common = { item: open.item, blob: open.blob,
+    const common = { item: open.item, blob: open.blob, stream: open.stream,
       onClose: () => { setOpen(null); setReadAlong(null); setEpubChapters([]) },
       onPosition: (p) => savePosition(open.item.id, p) }
     if (open.kind === 'epub') return (<>

@@ -13,7 +13,7 @@
 // page canvas exists at a time. Pinch/pan/swipe/tap gestures are the
 // shared useZoomPan hook from ComicReader.jsx.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { loadPdf, renderPdfPage } from '../lib/pdf.js'
+import { loadPdf, loadPdfStreaming, renderPdfPage } from '../lib/pdf.js'
 import { pageTurnHaptic } from '../lib/haptics.js'
 import { useZoomPan } from './ComicReader.jsx'
 import './comic.css'
@@ -38,7 +38,7 @@ function friendlyPdfError(err) {
   }
 }
 
-export default function PdfReader({ item, blob, initialPage = 0, onPosition, onClose }) {
+export default function PdfReader({ item, blob, stream, initialPage = 0, onPosition, onClose }) {
   const title = item?.title || item?.name || 'PDF'
   const [status, setStatus] = useState('loading') // loading | ready | error
   const [error, setError] = useState(null)
@@ -72,10 +72,15 @@ export default function PdfReader({ item, blob, initialPage = 0, onPosition, onC
     setRenderedPage(-1)
     ;(async () => {
       try {
-        if (!blob) throw new Error('No file data')
-        const buffer = await blob.arrayBuffer()
-        if (cancelled) return
-        const doc = await loadPdf(buffer)
+        let doc
+        if (stream?.size && stream?.rangeFetch) {
+          doc = await loadPdfStreaming(stream.size, stream.rangeFetch)
+        } else {
+          if (!blob) throw new Error('No file data')
+          const buffer = await blob.arrayBuffer()
+          if (cancelled) return
+          doc = await loadPdf(buffer)
+        }
         if (cancelled || gen !== genRef.current) {
           doc.destroy?.().catch(() => {})
           return
