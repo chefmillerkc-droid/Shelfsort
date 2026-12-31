@@ -159,6 +159,37 @@ input{font:inherit}
 .bottomnav{border-top:1px solid var(--line)}
 .navitem.sel{color:var(--accent)}
 
+/* --- Mockup home 2026-12-31: greeting header, shelf tiles,
+   search below the fold, floating pill nav --- */
+.head{background:linear-gradient(180deg,var(--head1) 0%,var(--head2) 55%,var(--head3) 100%);
+  padding:22px 20px 0;border-radius:0 0 26px 26px;color:#fff}
+.head-row{display:flex;justify-content:space-between;align-items:center}
+.head-row h3{font-size:19px;font-weight:600;margin:0}
+.head-row .iconbtn{color:#fff}
+.head h1{font-size:34px;font-weight:700;margin:26px 0 22px;letter-spacing:-.01em}
+.tiles{display:flex;gap:12px;overflow-x:auto;padding-bottom:22px;scrollbar-width:none}
+.tiles::-webkit-scrollbar{display:none}
+.tile{flex:none;width:118px;height:118px;border:1.5px solid rgba(255,255,255,.45);
+  border-radius:18px;padding:16px;display:flex;flex-direction:column;
+  justify-content:space-between;background:rgba(255,255,255,.05);
+  color:#fff;text-align:left}
+.tile span{font-size:15px}
+.tile:active{opacity:.7}
+.searchrow{padding:18px 20px 0}
+.searchrow .searchpill{background:var(--surface);border:0}
+.searchrow .searchpill svg{color:var(--grey)}
+.searchrow .searchpill input::placeholder{color:var(--grey)}
+.searchrow .iconbtn{color:var(--text)}
+/* Floating pill bottom nav */
+.bottomnav{left:50%;right:auto;transform:translateX(-50%);bottom:18px;
+  width:min(440px,92vw);border:1px solid var(--line);border-radius:999px;
+  background:color-mix(in srgb, var(--bg2) 94%, transparent)}
+.bottomnav .in{max-width:none;padding:10px 6px}
+.navitem .pill{padding:0}
+.navitem.sel{color:var(--accent)}
+.navitem.sel .pill{background:none;color:var(--accent)}
+.app{padding-bottom:110px}
+
 /* Theme picker */
 .themepick{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px}
 .themechip{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;color:var(--grey)}

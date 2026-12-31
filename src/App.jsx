@@ -46,6 +46,16 @@ const I = {
   book: 'M4 19V5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2zm0 0a2 2 0 0 0 2 2h14',
   play: 'M7 4l13 8-13 8z',
   refresh: 'M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4',
+  person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 4-6 8-6s8 2 8 6',
+  comics: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 9h18M9 21V9',
+  audio: 'M4 10v4h4l5 5V5L8 10H4zM16 9a4 4 0 0 1 0 6',
+  layers: 'M12 3l9 5-9 5-9-5 9-5zM3 13l9 5 9-5',
+}
+const SHELF_ICONS = { Books: 'book', Comics: 'comics', Audiobooks: 'audio', TTRPGs: 'layers' }
+const greeting = () => {
+  const h = new Date().getHours()
+  return h < 5 ? 'Good night' : h < 12 ? 'Good morning'
+    : h < 17 ? 'Good afternoon' : h < 21 ? 'Good evening' : 'Good night'
 }
 
 // Cover resolution, lazy + progressive: only when a card scrolls
@@ -205,7 +215,10 @@ export default function App() {
 refreshCache()
       // Cold start: token was memory-only, so re-authorize silently
       // if Casey signed in before (grant resolves without UI).
+      // First launch ever: bring the account picker up automatically
+      // (Casey 2026-12-31) instead of waiting for a Sign in tap.
       if (wasSignedIn()) signIn(false, true)
+      else signIn(false)
       // Android Auto: fold car-written positions back in (newer wins).
       try {
         const car = await fetchCarPositions()
@@ -589,28 +602,64 @@ refreshCache()
 
   return (
     <div className="app">
-      <div className="topbar">
-        <div className="searchpill">
-          <Icon d={I.search} size={22} />
-          <input value={query} onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search ShelfSort" aria-label="Search" />
-          {mode === 'drive' && (
-            <button className="iconbtn" aria-label="Update library" title="Update library"
-              onClick={updateLibrary} disabled={Boolean(busy)}>
-              <Icon d={I.refresh} size={20} />
-            </button>
-          )}
-          <div className="avatar">C</div>
-        </div>
-        {(nav === 'library' || nav === 'shelves') && (
-          <div className="tabs">
-            {tabs.map((t) => (
-              <button key={t} className={`tab${tab === t ? ' sel' : ''}`}
-                onClick={() => { setTab(t); setFolder(null) }}>{t}</button>
-            ))}
+      {nav === 'home' ? (
+        <>
+          <div className="head">
+            <div className="head-row">
+              <h3>ShelfSort</h3>
+              <button className="iconbtn" aria-label="Settings" onClick={() => setNav('settings')}>
+                <Icon d={I.person} size={26} />
+              </button>
+            </div>
+            <h1>{greeting()}, Casey</h1>
+            <div className="tiles">
+              {tabs.map((t) => (
+                <button key={t} className="tile"
+                  onClick={() => { setTab(t); setFolder(null); setNav('shelves') }}>
+                  <Icon d={I[SHELF_ICONS[t]] || I.book} size={28} />
+                  <span>{t}</span>
+                </button>
+              ))}
+            </div>
           </div>
-        )}
-      </div>
+          <div className="searchrow">
+            <div className="searchpill">
+              <Icon d={I.search} size={22} />
+              <input value={query} onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search your library" aria-label="Search" />
+              {mode === 'drive' && (
+                <button className="iconbtn" aria-label="Update library" title="Update library"
+                  onClick={updateLibrary} disabled={Boolean(busy)}>
+                  <Icon d={I.refresh} size={20} />
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="topbar">
+          <div className="searchpill">
+            <Icon d={I.search} size={22} />
+            <input value={query} onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search ShelfSort" aria-label="Search" />
+            {mode === 'drive' && (
+              <button className="iconbtn" aria-label="Update library" title="Update library"
+                onClick={updateLibrary} disabled={Boolean(busy)}>
+                <Icon d={I.refresh} size={20} />
+              </button>
+            )}
+            <div className="avatar">C</div>
+          </div>
+          {(nav === 'library' || nav === 'shelves') && (
+            <div className="tabs">
+              {tabs.map((t) => (
+                <button key={t} className={`tab${tab === t ? ' sel' : ''}`}
+                  onClick={() => { setTab(t); setFolder(null) }}>{t}</button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {busy ? <div className="banner">{busy} ({busyElapsed}s)</div> : null}
       {notice ? <div className="banner">{notice} <button onClick={() => setNotice('')}>OK</button></div> : null}
@@ -618,38 +667,47 @@ refreshCache()
 
       {nav === 'home' && (
         <>
-          {continueItems.length > 0 && (
+          {query.trim() ? (
             <>
-              <div className="section"><h2>Continue</h2></div>
-              <div className="continue-row">
-                {continueItems.map(({ item, pos }) => (
-                  <button key={item.id} className="continue-card" onClick={() => openItem(item)}>
-                    <Cover item={item} {...coverProps(item)} cached={cachedIds.has(item.id)} pinned={pinnedIds.has(item.id)} />
-                    <div className="t">{item.title}</div>
-                    <div className="p">{Math.round(pos.percent || 0)}% complete</div>
-                  </button>
-                ))}
-              </div>
+              {grid(shown)}
+              {shown.length === 0 && <div className="empty">Nothing here for “{query}”.</div>}
+            </>
+          ) : (
+            <>
+              {continueItems.length > 0 && (
+                <>
+                  <div className="section"><h2>Continue reading</h2></div>
+                  <div className="continue-row">
+                    {continueItems.map(({ item, pos }) => (
+                      <button key={item.id} className="continue-card" onClick={() => openItem(item)}>
+                        <Cover item={item} {...coverProps(item)} cached={cachedIds.has(item.id)} pinned={pinnedIds.has(item.id)} />
+                        <div className="t">{item.title}</div>
+                        <div className="p">{Math.round(pos.percent || 0)}% complete</div>
+                        <div className="progressline"><i style={{ width: `${pos.percent || 0}%` }} /></div>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              {mode !== 'drive' && catalogItems.length === 0 && (
+                <div className="empty">
+                  <p>Sign in with Google to see your Drive library here.</p>
+                  <button className="btn" onClick={() => signIn(false)} disabled={Boolean(busy)}>Sign in with Google</button>
+                  <p>Local imports work without signing in — add them in Settings.</p>
+                </div>
+              )}
+              {tabs.map((t) => {
+                const shelfItems = sortItems(readable.filter((i) => i.shelf === t)).slice(0, 9)
+                if (!shelfItems.length) return null
+                return (
+                  <div key={t}>
+                    <div className="section"><h2>{t}</h2></div>
+                    {grid(shelfItems)}
+                  </div>
+                )
+              })}
             </>
           )}
-          {mode !== 'drive' && catalogItems.length === 0 && (
-            <div className="empty">
-              <p>Sign in with Google to see your Drive library here.</p>
-              <button className="btn" onClick={() => signIn(false)} disabled={Boolean(busy)}>Sign in with Google</button>
-              <p>Local imports work without signing in — add them in Settings.</p>
-            </div>
-          )}
-          {tabs.length > 0 && <div className="section"><h2>{continueItems.length ? 'Your shelves' : 'Start with a shelf'}</h2></div>}
-          {tabs.map((t) => {
-            const first = readable.find((i) => i.shelf === t)
-            return (
-              <button key={t} className="shelfrow" onClick={() => { setTab(t); setFolder(null); setNav('shelves') }}>
-                <span className="stack">{first ? <Cover item={first} {...coverProps(first)} cached /> : null}</span>
-                <span><span className="nm">{t}</span><div className="ct">{tree.find((n) => n.name === t)?.count ?? 0} items</div></span>
-                <span className="arrow"><Icon d={I.arrow} /></span>
-              </button>
-            )
-          })}
         </>
       )}
 
