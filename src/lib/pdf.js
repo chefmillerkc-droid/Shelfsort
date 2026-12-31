@@ -94,12 +94,12 @@ export async function pdfCoverBlob(size, rangeFetch) {
     }
   }
   const transport = new RangeTransport(size, new Uint8Array(0))
-  const task = pdfjsLib.getDocument({ range: transport, rangeChunkSize: 262144, disableAutoFetch: true, disableStream: true })
+  const task = pdfjsLib.getDocument({ range: transport, rangeChunkSize: 524288, disableAutoFetch: true, disableStream: true })
   const doc = await task.promise
   try {
     const page = await doc.getPage(1)
     const base = page.getViewport({ scale: 1 })
-    const scale = 480 / base.width
+    const scale = 360 / base.width
     const viewport = page.getViewport({ scale })
     const canvas = document.createElement('canvas')
     canvas.width = Math.floor(viewport.width)

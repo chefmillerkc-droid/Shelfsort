@@ -44,6 +44,7 @@ const I = {
   back: 'M19 12H5m6-6l-6 6 6 6',
   book: 'M4 19V5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2zm0 0a2 2 0 0 0 2 2h14',
   play: 'M7 4l13 8-13 8z',
+  refresh: 'M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4',
 }
 
 // Cover resolution, lazy + progressive: only when a card scrolls
@@ -74,7 +75,7 @@ async function fetchCoverBlob({ coverItem, item }) {
   return thumb
 }
 const coverQueue = createCoverQueue({
-  concurrency: 3,
+  concurrency: 6,
   load: async (key, payload) => {
     const blob = await fetchCoverBlob(payload).catch(() => null)
     const url = blob ? URL.createObjectURL(blob) : null
@@ -104,7 +105,7 @@ function Cover({ item, square, cached, pinned, coverItem, canFetchCover }) {
     if (!el || typeof IntersectionObserver === 'undefined') { load(); return undefined }
     const io = new IntersectionObserver((entries) => {
       if (entries.some((e) => e.isIntersecting)) { io.disconnect(); load() }
-    }, { rootMargin: '400px' })
+    }, { rootMargin: '1200px' })
     io.observe(el)
     return () => { cancelled = true; io.disconnect() }
   }, [url, canFetchCover, coverItem, item])
@@ -239,6 +240,22 @@ refreshCache()
     } catch (e) {
       if (auto) setNotice('Could not reconnect to Drive automatically — your library below is from last time. Tap Sign in to refresh it.')
       else setErr(String(e.message || e))
+    } finally { signInRef.current = false; setBusy('') }
+  }
+
+  // Re-index Drive without signing in again (new uploads appear).
+  const updateLibrary = async () => {
+    if (signInRef.current) return
+    signInRef.current = true
+    setBusy('Updating library…'); setErr('')
+    try {
+      const raw = await drive.indexDrive({ onProgress: ({ filesFound }) => setBusy(`Updating library… ${filesFound} files`) })
+      const catalog = buildCatalog(raw)
+      setCatalogItems(catalog)
+      saveCatalog(catalog)
+      setNotice(`Library updated — ${catalog.length} items.`)
+    } catch (e) {
+      setErr(`Update failed: ${String(e.message || e)}`)
     } finally { signInRef.current = false; setBusy('') }
   }
 
@@ -542,6 +559,12 @@ refreshCache()
           <Icon d={I.search} size={22} />
           <input value={query} onChange={(e) => setQuery(e.target.value)}
             placeholder="Search ShelfSort" aria-label="Search" />
+          {mode === 'drive' && (
+            <button className="iconbtn" aria-label="Update library" title="Update library"
+              onClick={updateLibrary} disabled={Boolean(busy)}>
+              <Icon d={I.refresh} size={20} />
+            </button>
+          )}
           <div className="avatar">C</div>
         </div>
         {(nav === 'library' || nav === 'shelves') && (
@@ -645,6 +668,7 @@ refreshCache()
                 }}>Copy signing info</button>
               </>
             ))}</div>
+            {mode === 'drive' && <button className="btn" onClick={updateLibrary} disabled={Boolean(busy)}>Update library</button>}
             {mode !== 'drive' && <><button className="btn" onClick={() => signIn(false)} disabled={Boolean(busy)}>Sign in</button>
             <button className="btn ghost" onClick={() => signIn(true)} disabled={Boolean(busy)}>Sign in (drive.file only)</button></>}
           </div>
